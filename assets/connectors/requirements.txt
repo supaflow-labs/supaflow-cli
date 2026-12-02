@@ -648,8 +648,8 @@ supaflow-connector-testkit==0.1.0 \
     --hash=sha256:a3fe570961e2a73683327d7eb731db2be8a6dac57e6a4f7de280a5e9c91c4904
 supaflow-connector-toolchain==0.1.0 \
     --hash=sha256:21b93786a44e194f38aa1201f01b635ca17e03437f0fe9a49971dea87647c957
-supaflow-python-sdk==1.0.74 \
-    --hash=sha256:5552114e178ff9acd0ed83bcd8f5efe23f58f2eca1a19c1566ceb10f7056da0c
+supaflow-python-sdk==1.0.74.post1 \
+    --hash=sha256:79e32b19db3cc9f2ff39173d22f9429b4e99696b4ca1b8ef569f64a53f532d53
 tenacity==9.2.1 \
     --hash=sha256:9e56f17539296baab7beabb08b92f6ee3d7be92d8be72d763360677c2ad6580e \
     --hash=sha256:a606b5c808d0cded4a359d5b9932d867ff2a6a6b64d37350260fd01bbdf83839
