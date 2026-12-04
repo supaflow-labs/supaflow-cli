@@ -39,6 +39,9 @@ import {
   pollCatalogResetUntilFinished,
 } from '../lib/catalog-reset.js';
 
+const DRIVE_MANAGED_ACCOUNT_SETUP =
+  'To use a Google Drive managed service account, create the datasource in the Supaflow web app, share the folder with its generated email, and run Test & Save. Then use the saved datasource in the CLI or MCP.';
+
 // Exclude connector_icon (SVG markup) and configs -- wastes agent context in list output
 const DATASOURCE_LIST_SELECT = `
   id, name, api_name, state, description,
@@ -361,12 +364,14 @@ export function registerDatasourcesCommands(program: Command): void {
                 connector_version: connector.latest_version,
                 required_properties: requiredCount,
                 optional_properties: optionalCount,
+                ...(connectorType === 'google_drive' ? { setup_guidance: DRIVE_MANAGED_ACCOUNT_SETUP } : {}),
               }),
             );
           } else {
             console.log(
               `Created ${filePath} (${requiredCount} required, ${optionalCount} optional)`,
             );
+            if (connectorType === 'google_drive') console.log(DRIVE_MANAGED_ACCOUNT_SETUP);
             const requiredNames = nonOAuth.filter((p) => p.required).map((p) => p.name);
             if (requiredNames.length > 0) {
               console.log(`Required: ${requiredNames.join(', ')}`);
@@ -448,6 +453,9 @@ export function registerDatasourcesCommands(program: Command): void {
           for (const w of warnings) {
             console.error(`Warning: ${w}`);
           }
+        }
+        if (connector.type.toUpperCase() === 'GOOGLE_DRIVE' && merged.authMethod === 'managed_service_account') {
+          throw new CliError(DRIVE_MANAGED_ACCOUNT_SETUP, ErrorCode.INVALID_INPUT);
         }
         if (mergeErrors.length > 0) {
           throw new CliError(mergeErrors.join('\n'), ErrorCode.INVALID_INPUT);
