@@ -84,7 +84,7 @@ beforeEach(() => {
     error: null,
   });
   mocks.query.maybeSingle.mockResolvedValue({ data: { id: 'datasource-1' }, error: null });
-  mocks.supabase.rpc.mockImplementation((name: string) => {
+  mocks.supabase.rpc.mockImplementation((name: string, args?: { connectorVersionId?: string }) => {
     if (name === 'get_connectors') {
       let cursor: string | null = null;
       const result = () => ({
@@ -97,6 +97,7 @@ beforeEach(() => {
                   name: 'BigQuery',
                   latest_version_id: 'version-1',
                 },
+                { id: 'connector-2', type: 'GOOGLE_DRIVE', name: 'Drive', latest_version_id: 'drive' },
               ]
             : [],
         error: null,
@@ -114,6 +115,12 @@ beforeEach(() => {
         ) => Promise.resolve(result()).then(resolve, reject),
       };
       return query;
+    }
+    if (name === 'get_connector_version' && args?.connectorVersionId === 'drive') {
+      return { data: [{ properties: [{ ...FILE_PROPERTY, name: 'authMethod', inputType: 'SELECT',
+        sensitive: false, encrypted: false, defaultValue: 'oauth',
+        defaultValueByRole: { SOURCE: 'managed_service_account', DESTINATION: 'managed_service_account' },
+      }] }], error: null };
     }
     if (name === 'get_connector_version')
       return { data: [{ properties: [FILE_PROPERTY] }], error: null };
@@ -152,6 +159,17 @@ async function run(action: string, value: string): Promise<void> {
           ];
   await program.parseAsync(['node', 'test', ...args]);
 }
+
+it.each(['SOURCE', 'DESTINATION'])('explains managed Drive setup before creating a %s', async (role) => {
+  const program = new Command().exitOverride();
+  registerDatasourcesCommands(program);
+  await program.parseAsync(['node', 'test', 'datasources', 'init', '--connector', 'google_drive',
+    '--name', 'Drive', '--role', role, '--output', file]);
+  expect(console.log).toHaveBeenCalledWith(expect.stringContaining('Supaflow web app'));
+  await expect(program.parseAsync(['node', 'test', 'datasources', 'create', '--from', file]))
+    .rejects.toThrow('Supaflow web app');
+  expect(mocks.query.insert).not.toHaveBeenCalled();
+});
 
 describe.each(['create', 'edit', 'edit-skip-test', 'encrypt'])('%s FILE contract', (action) => {
   it.each([
