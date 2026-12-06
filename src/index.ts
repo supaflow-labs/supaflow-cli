@@ -1,3 +1,4 @@
+import { registerDbtCommands } from './commands/dbt.js';
 import { Command } from 'commander';
 import { VERSION } from './version.js';
 import { registerAuthCommands } from './commands/auth.js';
@@ -33,6 +34,7 @@ registerWorkspacesCommands(program);
 registerDatasourcesCommands(program);
 registerPipelinesCommands(program);
 registerProjectsCommands(program);
+registerDbtCommands(program);
 registerJobsCommands(program);
 registerEncryptCommand(program);
 registerConnectorsCommands(program);

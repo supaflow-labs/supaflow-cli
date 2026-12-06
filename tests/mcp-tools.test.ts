@@ -1,3 +1,4 @@
+import { registerDbtCommands } from '../src/commands/dbt.js';
 import { describe, it, expect } from 'vitest';
 import { Command } from 'commander';
 import {
@@ -91,6 +92,7 @@ function cliLeafCommandNames(): string[] {
   registerDatasourcesCommands(program);
   registerPipelinesCommands(program);
   registerProjectsCommands(program);
+  registerDbtCommands(program);
   registerJobsCommands(program);
   registerEncryptCommand(program);
   registerConnectorsCommands(program);
@@ -111,9 +113,28 @@ function cliLeafCommandNames(): string[] {
 }
 
 describe('MCP tool surface', () => {
-  it('exposes 61 unique tools', () => {
+  it('passes dbt source on stdin and keeps paths separate from Commander options', () => {
+    const argv = buildSupaflowArgv('dbt_files_save', {
+      project_id: 'p',
+      path: '--example.sql',
+      expected_revision: 2,
+      content: 'select 1',
+    });
+    expect(argv).toEqual([
+      'dbt',
+      'files',
+      'save',
+      '--file=-',
+      '--expected-revision=2',
+      '--json',
+      '--',
+      'p',
+      '--example.sql',
+    ]);
+  });
+  it('exposes 68 unique tools', () => {
     const names = TOOLS.map((t) => t.name);
-    expect(TOOLS.length).toBe(61);
+    expect(TOOLS.length).toBe(68);
     expect(new Set(names).size).toBe(names.length);
   });
 

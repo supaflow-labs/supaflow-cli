@@ -651,6 +651,131 @@ const AUTHORING_TOOLS: ToolSpec[] = [
   },
 ];
 export const TOOLS: ToolSpec[] = [
+  {
+    name: 'dbt_projects_list',
+    description: 'List dbt projects',
+    readOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: { offset: { type: 'integer' }, limit: { type: 'integer' } },
+      required: [],
+      additionalProperties: false,
+    },
+    build: (a) => {
+      const v = ['dbt', 'projects', 'list'];
+      if (a.limit !== undefined) v.push(`--limit=${a.limit}`);
+      if (a.offset !== undefined) v.push(`--offset=${a.offset}`);
+      return v;
+    },
+  },
+  {
+    name: 'dbt_projects_get',
+    description: 'Read a dbt project',
+    readOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: { project_id: { type: 'string' } },
+      required: ['project_id'],
+      additionalProperties: false,
+    },
+    build: (a) => {
+      return ['dbt', 'projects', 'get', '--', a.project_id];
+    },
+  },
+  {
+    name: 'dbt_files_list',
+    description: 'List source files and revision',
+    readOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: { project_id: { type: 'string' } },
+      required: ['project_id'],
+      additionalProperties: false,
+    },
+    build: (a) => {
+      return ['dbt', 'files', 'list', '--', a.project_id];
+    },
+  },
+  {
+    name: 'dbt_files_get',
+    description: 'Read a source file and revision',
+    readOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: { project_id: { type: 'string' }, path: { type: 'string' } },
+      required: ['project_id', 'path'],
+      additionalProperties: false,
+    },
+    build: (a) => {
+      return ['dbt', 'files', 'get', '--', a.project_id, a.path];
+    },
+  },
+  {
+    name: 'dbt_files_save',
+    description: 'Save one file at the expected revision',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string' },
+        path: { type: 'string' },
+        expected_revision: { type: 'integer' },
+        content: { type: 'string' },
+      },
+      required: ['project_id', 'path', 'expected_revision', 'content'],
+      additionalProperties: false,
+    },
+    build: (a) => {
+      if (typeof a.content !== 'string') throw new Error('File content is required.');
+      return [
+        'dbt',
+        'files',
+        'save',
+        '--file=-',
+        `--expected-revision=${a.expected_revision}`,
+        '--',
+        a.project_id,
+        a.path,
+      ];
+    },
+  },
+  {
+    name: 'dbt_execute',
+    description: 'Queue a dbt command',
+    write: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project_id: { type: 'string' },
+        command: { type: 'string', enum: ['compile', 'run', 'test', 'build'] },
+        select: { type: 'array', items: { type: 'string' } },
+        exclude: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['project_id', 'command'],
+      additionalProperties: false,
+    },
+    build: (a) => {
+      const v = ['dbt', 'execute', `--command=${a.command}`];
+      for (const flag of ['select', 'exclude']) {
+        for (const value of a[flag] ?? []) v.push(`--${flag}=${value}`);
+      }
+      return [...v, '--', a.project_id];
+    },
+  },
+  {
+    name: 'dbt_run_results',
+    description: 'Read per-node results and compiled SQL for a job',
+    readOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: { job_id: { type: 'string' } },
+      required: ['job_id'],
+      additionalProperties: false,
+    },
+    build: (a) => {
+      return ['dbt', 'run', 'results', '--', a.job_id];
+    },
+  },
   ...(CONNECTOR_AUTHORING_ENABLED ? AUTHORING_TOOLS : []),
   // ---------- read-only ----------
   {
@@ -1165,7 +1290,8 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'datasources_create',
-    description: 'Create a datasource from a (user-prepared) env file; saves a draft, then tests the saved connection.',
+    description:
+      'Create a datasource from a (user-prepared) env file; saves a draft, then tests the saved connection.',
     write: true,
     timeoutMs: 330000,
     inputSchema: {
@@ -1185,7 +1311,8 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'datasources_edit',
-    description: 'Update settings from an env file. Disabled datasources save without testing. Other edits require a passing connection test.',
+    description:
+      'Update settings from an env file. Disabled datasources save without testing. Other edits require a passing connection test.',
     write: true,
     timeoutMs: 330000,
     inputSchema: {
@@ -1522,6 +1649,10 @@ export const TOOLS: ToolSpec[] = [
       properties: {
         name: { type: 'string', description: 'Project name.' },
         destination: { type: 'string', description: 'Destination datasource UUID or api_name.' },
+        target_namespace: {
+          type: 'string',
+          description: 'Target namespace for a scratch dbt project.',
+        },
         type: {
           type: 'string',
           enum: ['pipeline', 'transformation'],
@@ -1534,6 +1665,7 @@ export const TOOLS: ToolSpec[] = [
     build: (a) => {
       const v = ['projects', 'create', '--name', a.name, '--destination', a.destination];
       opt(v, '--type', a.type);
+      opt(v, '--target-namespace', a.target_namespace);
       return v;
     },
   },
@@ -1669,20 +1801,31 @@ export function buildSupaflowArgv(name: string, args: ToolArgs = {}) {
   if (!spec) throw new Error(`Unknown tool: ${name}`);
   if (!spec.build) throw new Error(`Tool ${name} does not map directly to one CLI argv.`);
   const argv = [...spec.build(args || {})];
-  if (spec.json !== false) argv.push('--json');
+  if (spec.json !== false) {
+    const endOptions = argv.indexOf('--');
+    if (endOptions < 0) argv.push('--json');
+    else argv.splice(endOptions, 0, '--json');
+  }
   return argv;
 }
 
-async function execSupaflowArgv(argv: string[], timeoutMs = 60000): Promise<string> {
-  const { stdout } = await execFileP(
-    process.execPath,
-    [CLI_ENTRY, ...CHILD_OVERRIDE_ARGV, ...argv],
-    {
-      env: { ...process.env, ...CHILD_OVERRIDE_ENV },
-      maxBuffer: 32 * 1024 * 1024,
-      timeout: timeoutMs,
-    },
-  );
+async function execSupaflowArgv(
+  argv: string[],
+  timeoutMs = 60000,
+  input?: string,
+): Promise<string> {
+  const child = execFileP(process.execPath, [CLI_ENTRY, ...CHILD_OVERRIDE_ARGV, ...argv], {
+    env: { ...process.env, ...CHILD_OVERRIDE_ENV },
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: timeoutMs,
+  });
+  if (input !== undefined) {
+    child.child.stdin?.on('error', () => {
+      /* The exit status reports an early child failure. */
+    });
+    child.child.stdin?.end(input);
+  }
+  const { stdout } = await child;
   return stdout;
 }
 
@@ -1710,7 +1853,11 @@ async function execSupaflowArgvRaw(argv: string[], timeoutMs = 60000): Promise<s
 async function runSupaflow(spec: ToolSpec, args: ToolArgs) {
   const argv = buildSupaflowArgv(spec.name, args);
   if (spec.json === false) return execSupaflowArgvRaw(argv, spec.timeoutMs || 60000);
-  return execSupaflowArgv(argv, spec.timeoutMs || 60000);
+  return execSupaflowArgv(
+    argv,
+    spec.timeoutMs || 60000,
+    spec.name === 'dbt_files_save' ? args.content : undefined,
+  );
 }
 
 async function preparePipelineCreate(args: ToolArgs) {
@@ -1950,7 +2097,11 @@ export function listToolDefinitions() {
 export function createServer() {
   const server = new Server(
     { name: 'supaflow', version: SERVER_VERSION },
-    { capabilities: { tools: {} } },
+    {
+      capabilities: { tools: {} },
+      instructions:
+        'For dbt model authoring use dbt_files_list/get/save, dbt_execute, and dbt_run_results to verify each test.',
+    },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({

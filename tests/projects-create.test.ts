@@ -61,7 +61,32 @@ describe('project creation types through CLI and stdio MCP', () => {
     expect(schema.properties.type.default).toBe('pipeline');
   });
 
-  it.each([undefined, 'pipeline', 'transformation'])(
+  it('provisions scratch source when creating a transformation project', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ projectId: 'p', initJobId: 'j' }));
+    await program().parseAsync([
+      'node',
+      'test',
+      ...buildSupaflowArgv('projects_create', {
+        name: 'Audience',
+        destination: 'warehouse',
+        type: 'transformation',
+      }),
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      operation: 'create_scratch',
+      input: {
+        name: 'Audience',
+        api_name: 'audience',
+        warehouse_datasource_id: 'destination-1',
+        workspace_id: 'workspace-1',
+      },
+    });
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'pipeline'])(
     'creates supported type %s through CLI and MCP argv',
     async (type) => {
       for (const args of [
