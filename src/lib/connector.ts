@@ -1,3 +1,4 @@
+import { shouldShowProperty } from './visibility.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { PropertyGroup } from './envfile.js';
 import { CliError, ErrorCode } from './errors.js';
@@ -207,13 +208,16 @@ export function mergeEnvWithSchema(
           : typeof value === 'string'
             ? normalizeFileValue(value, prop)
             : value;
-    } else if (prop.required) {
+    }
+  }
+
+  for (const prop of nonOAuth) {
+    if (prop.required && !(prop.name in merged) && shouldShowProperty(prop, merged, nonOAuth)) {
       errors.push(
         `Connector updated since init. Missing required property: "${prop.name}". ` +
           `Re-run "supaflow datasources init" to update your env file.`,
       );
     }
-    // Optional without default and not in env: skip (will be omitted from configs)
   }
 
   // Warn about unknown env keys

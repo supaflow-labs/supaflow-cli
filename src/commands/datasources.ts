@@ -66,6 +66,30 @@ const DATASOURCE_GET_SELECT = `
   configs
 `;
 
+async function testSavedDatasource(
+  { supabase, outputOptions }: AuthContext,
+  id: string,
+): Promise<string> {
+  if (!outputOptions.json) process.stderr.write(`Testing saved datasource ${id}...\n`);
+  const { data: jobId, error } = await supabase.rpc('test_saved_datasource', {
+    p_datasource_id: id,
+  });
+  if (error || !jobId) {
+    throw new CliError(
+      `Could not queue connection test for saved datasource ${id}: ${error?.message || 'check workspace job credits'}`,
+      ErrorCode.API_ERROR,
+    );
+  }
+  const result = await pollJobUntilDone(supabase, jobId);
+  if (!result.success) {
+    throw new CliError(
+      `Connection test ${jobId} for saved datasource ${id}: ${result.statusMessage || result.jobStatus}`,
+      ErrorCode.API_ERROR,
+    );
+  }
+  return jobId;
+}
+
 export function registerDatasourcesCommands(program: Command): void {
   const datasources = program.command('datasources').description('Manage datasources');
 
@@ -386,7 +410,7 @@ export function registerDatasourcesCommands(program: Command): void {
 
   datasources
     .command('create')
-    .description('Create a datasource from an env file (test connection first)')
+    .description('Validate and save a draft from an env file, then test its saved connection')
     .option('--role <role>', 'Connection role: SOURCE or DESTINATION; defaults to the env header')
     .requiredOption('--from <file>', 'Path to env file')
     .action(
@@ -556,34 +580,6 @@ export function registerDatasourcesCommands(program: Command): void {
         // Decode any enc: prefixed values back to JSONB envelopes for submission
         const configs = resolveEncryptedConfigs(rawConfigs);
 
-        // Step 5: Test connection
-        if (!outputOptions.json) {
-          process.stderr.write('Testing connection... (this may take up to a minute)\n');
-        }
-
-        const { data: jobId, error: jobError } = await supabase.rpc('create_datasource_test_job', {
-          p_workspace_id: workspaceId,
-          p_connector_version_id: connector.latest_version_id,
-          p_configs: configs,
-          p_job_name: `CLI test: ${dsName}`,
-          p_datasource_id: null,
-        });
-
-        if (jobError) {
-          throw new CliError(`Failed to create test job: ${jobError.message}`, ErrorCode.API_ERROR);
-        }
-
-        const result = await pollJobUntilDone(supabase, jobId as string);
-
-        if (!result.success) {
-          const msg = result.statusMessage || result.jobStatus;
-          throw new CliError(
-            `Connection failed: ${msg}\nDatasource was not saved. Fix the config in ${filePath} and try again.`,
-            ErrorCode.API_ERROR,
-          );
-        }
-
-        // Step 6: Create datasource
         const apiName = header.api_name || generateApiName(dsName);
         const description = header.description || `${connector.name} datasource`;
         // Extract user_id from the JWT for created_by/updated_by
@@ -601,7 +597,7 @@ export function registerDatasourcesCommands(program: Command): void {
             api_name: apiName,
             description,
             configs,
-            state: 'active',
+            state: 'draft',
             created_by: userId,
             updated_by: userId,
           })
@@ -615,6 +611,21 @@ export function registerDatasourcesCommands(program: Command): void {
           );
         }
 
+        let jobId: string;
+        try {
+          jobId = await testSavedDatasource(ctx, ds.id);
+        } catch (error) {
+          throw new CliError(`Datasource saved as ${ds.id}. Retry with "supaflow datasources test ${ds.id}" or edit its settings. ${error instanceof Error ? error.message : String(error)}`, ErrorCode.API_ERROR);
+        }
+
+        const { data: saved, error } = await supabase.from('datasources_with_access')
+          .select('state').eq('workspace_id', workspaceId).eq('id', ds.id).single();
+        if (error || !saved) {
+          throw new CliError(
+            `Datasource ${ds.id} passed its test but its state could not be read: ${error?.message || 'not found'}`,
+            ErrorCode.API_ERROR,
+          );
+        }
         if (outputOptions.json) {
           printOutput(
             formatGetJson({
@@ -622,13 +633,14 @@ export function registerDatasourcesCommands(program: Command): void {
               name: dsName,
               api_name: apiName,
               connector: connector.type,
-              state: 'active',
+              state: saved.state,
+              job_id: jobId,
               ...(warnings.length ? { warnings } : {}),
             }),
           );
         } else {
           console.log('Connection successful.');
-          console.log(`Datasource "${dsName}" created. ID: ${ds.id}`);
+          console.log(`Datasource "${dsName}" created. State: ${saved.state}. ID: ${ds.id}`);
         }
       }),
     );
@@ -884,7 +896,7 @@ export function registerDatasourcesCommands(program: Command): void {
         // Resolve datasource
         let dsQuery = supabase
           .from('datasources_with_access')
-          .select('id, name, api_name, state, connector_version_id')
+          .select('id, name')
           .eq('workspace_id', workspaceId);
 
         if (isUuid(identifier)) {
@@ -898,44 +910,7 @@ export function registerDatasourcesCommands(program: Command): void {
           throw new CliError(`Datasource "${identifier}" not found.`, ErrorCode.NOT_FOUND);
         }
 
-        if (!outputOptions.json) {
-          process.stderr.write('Testing connection... (this may take up to a minute)\n');
-        }
-
-        // Read stored configs from base datasources table (unredacted, for RPC submission)
-        const { data: dsRow, error: configError } = await supabase
-          .from('datasources')
-          .select('configs')
-          .eq('id', ds.id)
-          .single();
-
-        if (configError || !dsRow) {
-          throw new CliError(
-            `Failed to read datasource configs: ${configError?.message || 'not found'}`,
-            ErrorCode.API_ERROR,
-          );
-        }
-
-        const { data: jobId, error: jobError } = await supabase.rpc('create_datasource_test_job', {
-          p_workspace_id: workspaceId,
-          p_connector_version_id: ds.connector_version_id,
-          p_configs: dsRow.configs,
-          p_job_name: `CLI test: ${ds.name}`,
-          p_datasource_id: ds.id,
-        });
-
-        if (jobError) {
-          throw new CliError(`Failed to create test job: ${jobError.message}`, ErrorCode.API_ERROR);
-        }
-
-        const result = await pollJobUntilDone(supabase, jobId as string);
-
-        if (!result.success) {
-          throw new CliError(
-            `Connection failed: ${result.statusMessage || result.jobStatus}`,
-            ErrorCode.API_ERROR,
-          );
-        }
+        const jobId = await testSavedDatasource(ctx, ds.id);
 
         if (outputOptions.json) {
           printOutput(
@@ -1321,13 +1296,12 @@ export function registerDatasourcesCommands(program: Command): void {
     .command('edit <identifier>')
     .description('Update a datasource from an env file')
     .requiredOption('--from <file>', 'Path to env file')
-    .option('--skip-test', 'Save without testing connection')
     .action(
       withAuth(
         async (
           ctx: AuthContext,
           identifier: string,
-          opts: { from: string; skipTest?: boolean },
+          opts: { from: string },
         ) => {
           const { supabase, workspaceId, outputOptions, conn } = ctx;
           const filePath = opts.from;
@@ -1349,7 +1323,7 @@ export function registerDatasourcesCommands(program: Command): void {
           // Find existing datasource by identifier (UUID or api_name)
           let findQuery = supabase
             .from('datasources_with_access')
-            .select('id, name, api_name, state, connector_version_id')
+            .select('id, name, api_name, state, connector_type, connector_version_id, updated_at')
             .eq('workspace_id', workspaceId);
 
           if (isUuid(identifier)) {
@@ -1359,29 +1333,20 @@ export function registerDatasourcesCommands(program: Command): void {
           }
 
           const { data: existingDs, error: findError } = await findQuery.single();
-          if (findError || !existingDs) {
+          if (findError || !existingDs || existingDs.state === 'deleted') {
             throw new CliError(
               `Datasource "${identifier}" not found. Use "datasources create" for new datasources.`,
               ErrorCode.NOT_FOUND,
             );
           }
 
+          if (existingDs.connector_type.toUpperCase() !== header.connector.toUpperCase()) {
+            throw new CliError('The file connector must match the saved datasource.', ErrorCode.INVALID_INPUT);
+          }
           const rawValues = parseEnvFile(fileContent);
           const envValues = resolveEnvVars(rawValues);
 
-          // Step 2: Resolve latest connector version
-          const connectors = await fetchConnectors(supabase);
-          const connector = connectors.find(
-            (c) => c.type.toLowerCase() === header.connector!.toLowerCase(),
-          );
-          if (!connector) {
-            throw new CliError(
-              `Connector type "${header.connector}" not found.`,
-              ErrorCode.NOT_FOUND,
-            );
-          }
-
-          const properties = await fetchConnectorProperties(supabase, connector.latest_version_id);
+          const properties = await fetchConnectorProperties(supabase, existingDs.connector_version_id);
           const nonOAuth = filterNonOAuth(properties);
 
           // Step 3: Merge and validate
@@ -1500,8 +1465,8 @@ export function registerDatasourcesCommands(program: Command): void {
 
           const configs = resolveEncryptedConfigs(rawConfigs);
 
-          // Step 5: Optional connection test
-          if (!opts.skipTest) {
+          const shouldTest = existingDs.state !== 'inactive';
+          if (shouldTest) {
             if (!outputOptions.json) {
               process.stderr.write('Testing connection... (this may take up to a minute)\n');
             }
@@ -1510,21 +1475,21 @@ export function registerDatasourcesCommands(program: Command): void {
               'create_datasource_test_job',
               {
                 p_workspace_id: workspaceId,
-                p_connector_version_id: connector.latest_version_id,
+                p_connector_version_id: existingDs.connector_version_id,
                 p_configs: configs,
                 p_job_name: `CLI edit test: ${existingDs.name}`,
                 p_datasource_id: existingDs.id,
               },
             );
 
-            if (jobError) {
+            if (jobError || !jobId) {
               throw new CliError(
-                `Failed to create test job: ${jobError.message}`,
+                `Failed to create test job: ${jobError?.message || 'no job was created'}`,
                 ErrorCode.API_ERROR,
               );
             }
 
-            const result = await pollJobUntilDone(supabase, jobId as string);
+            const result = await pollJobUntilDone(supabase, jobId as string, { cancelOnTimeout: true });
             if (!result.success) {
               throw new CliError(
                 `Connection failed: ${result.statusMessage || result.jobStatus}\nDatasource was not updated. Fix the config and try again.`,
@@ -1552,7 +1517,7 @@ export function registerDatasourcesCommands(program: Command): void {
             configs,
             name: dsName,
             updated_by: userId,
-            state: opts.skipTest ? existingDs.state : 'active',
+            ...(['failed', 'draft'].includes(existingDs.state) ? { state: 'active' } : {}),
           };
           if (description) {
             updateData.description = description;
@@ -1563,7 +1528,8 @@ export function registerDatasourcesCommands(program: Command): void {
             .update(updateData)
             .eq('id', existingDs.id)
             .eq('workspace_id', workspaceId)
-            .select('id')
+            .eq('updated_at', existingDs.updated_at)
+            .select('id, state')
             .maybeSingle();
 
           if (updateError) {
@@ -1574,7 +1540,7 @@ export function registerDatasourcesCommands(program: Command): void {
           }
           if (!updatedDatasource) {
             throw new CliError(
-              'Failed to update datasource: no row was affected.',
+              'Datasource changed during testing or access was denied. Retry the edit.',
               ErrorCode.API_ERROR,
             );
           }
@@ -1585,13 +1551,13 @@ export function registerDatasourcesCommands(program: Command): void {
                 id: existingDs.id,
                 name: dsName,
                 api_name: existingDs.api_name,
-                state: opts.skipTest ? existingDs.state : 'active',
-                tested: !opts.skipTest,
+                state: updatedDatasource.state,
+                tested: shouldTest,
               }),
             );
           } else {
             console.log(
-              `Datasource "${dsName}" updated.${opts.skipTest ? '' : ' Connection tested.'}`,
+              `Datasource "${dsName}" updated.${shouldTest ? ' Connection tested.' : ''}`,
             );
           }
         },
