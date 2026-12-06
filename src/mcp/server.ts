@@ -1165,9 +1165,9 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'datasources_create',
-    description: 'Create a datasource from a (user-prepared) env file; tests the connection first.',
+    description: 'Create a datasource from a (user-prepared) env file; saves a draft, then tests the saved connection.',
     write: true,
-    timeoutMs: 120000,
+    timeoutMs: 330000,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1185,22 +1185,20 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'datasources_edit',
-    description: 'Update a datasource from an env file.',
+    description: 'Update settings from an env file. Disabled datasources save without testing. Other edits require a passing connection test.',
     write: true,
-    timeoutMs: 120000,
+    timeoutMs: 330000,
     inputSchema: {
       type: 'object',
       properties: {
         identifier: { type: 'string', description: 'Datasource UUID or api_name' },
         from_file: { type: 'string', description: 'Path to the env file.' },
-        skip_test: { type: 'boolean', description: 'Save without testing the connection.' },
       },
       required: ['identifier', 'from_file'],
       additionalProperties: false,
     },
     build: (a) => {
       const v = ['datasources', 'edit', a.identifier, '--from', a.from_file];
-      bool(v, '--skip-test', a.skip_test);
       return v;
     },
   },
@@ -1208,7 +1206,7 @@ export const TOOLS: ToolSpec[] = [
     name: 'datasources_test',
     description: 'Test the connection for an existing datasource.',
     write: true,
-    timeoutMs: 120000,
+    timeoutMs: 330000,
     inputSchema: idSchema('Datasource UUID or api_name'),
     build: (a) => ['datasources', 'test', a.identifier],
   },

@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => {
     single: vi.fn(),
     maybeSingle: vi.fn(),
   };
-  return { query, supabase: { from: vi.fn(() => query), rpc: vi.fn() } };
+  return { json: true, query, supabase: { from: vi.fn(() => query), rpc: vi.fn() } };
 });
 
 vi.mock('../src/lib/middleware.js', () => ({
@@ -27,7 +27,7 @@ vi.mock('../src/lib/middleware.js', () => ({
           conn: {
             bearerToken: `test.${Buffer.from('{"sub":"test-user"}').toString('base64url')}.test`,
           },
-          outputOptions: { json: true, noColor: true, verbose: false },
+          outputOptions: { json: mocks.json, noColor: true, verbose: false },
         },
         ...args.slice(0, -1),
       );
@@ -73,6 +73,7 @@ let file: string;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.json = true;
   vi.spyOn(console, 'log').mockImplementation(() => {});
   directory = fs.mkdtempSync(path.join(os.tmpdir(), 'supaflow-file-values-'));
   file = path.join(directory, 'datasource.env');
@@ -80,7 +81,7 @@ beforeEach(() => {
     mocks.query[method].mockReturnValue(mocks.query);
   }
   mocks.query.single.mockResolvedValue({
-    data: { id: 'datasource-1', state: 'active' },
+    data: { id: 'datasource-1', state: 'active', connector_type: 'BIGQUERY', connector_version_id: 'version-1' },
     error: null,
   });
   mocks.query.maybeSingle.mockResolvedValue({ data: { id: 'datasource-1' }, error: null });
@@ -125,7 +126,7 @@ beforeEach(() => {
     if (name === 'get_connector_version')
       return { data: [{ properties: [FILE_PROPERTY] }], error: null };
     if (name === 'encrypt_with_fingerprint') return { data: ENVELOPE, error: null };
-    if (name === 'create_datasource_test_job') return { data: 'job-1', error: null };
+    if (name === 'test_saved_datasource' || name === 'create_datasource_test_job') return { data: 'job-1', error: null };
     throw new Error(`Unexpected RPC: ${name}`);
   });
 });
@@ -155,7 +156,6 @@ async function run(action: string, value: string): Promise<void> {
             'test',
             '--from',
             file,
-            ...(action === 'edit-skip-test' ? ['--skip-test'] : []),
           ];
   await program.parseAsync(['node', 'test', ...args]);
 }
@@ -171,7 +171,24 @@ it.each(['SOURCE', 'DESTINATION'])('explains managed Drive setup before creating
   expect(mocks.query.insert).not.toHaveBeenCalled();
 });
 
-describe.each(['create', 'edit', 'edit-skip-test', 'encrypt'])('%s FILE contract', (action) => {
+it('saves an inactive edit without submitting a test or changing state', async () => {
+  mocks.query.single.mockResolvedValue({data: {id: 'datasource-1', state: 'inactive',
+    connector_type: 'BIGQUERY', connector_version_id: 'version-1'}, error: null});
+  await run('edit', encodeEnvelope(ENVELOPE));
+  expect(mocks.supabase.rpc).not.toHaveBeenCalledWith('create_datasource_test_job', expect.anything());
+  expect(mocks.query.update).toHaveBeenCalledTimes(1);
+  expect(mocks.query.update.mock.calls[0][0]).not.toHaveProperty('state');
+  expect(console.log).toHaveBeenCalledWith(expect.stringContaining('"tested": false'));
+});
+
+it('prints the saved state when creating in text mode', async () => {
+  mocks.json = false;
+  mocks.query.single.mockResolvedValue({ data: { id: 'datasource-1', state: 'provisioning' }, error: null });
+  await run('create', encodeEnvelope(ENVELOPE));
+  expect(console.log).toHaveBeenCalledWith(expect.stringContaining('provisioning'));
+});
+
+describe.each(['create', 'edit', 'encrypt'])('%s FILE contract', (action) => {
   it.each([
     ['raw JSON', RAW],
     ['existing Base64', BASE64],
@@ -186,7 +203,11 @@ describe.each(['create', 'edit', 'edit-skip-test', 'encrypt'])('%s FILE contract
     expect(fs.readFileSync(file, 'utf8')).toContain(
       `serviceAccountKey=${encodeEnvelope(ENVELOPE)}`,
     );
-    if (action === 'create' || action === 'edit') {
+    if (action === 'create') {
+      expect(mocks.query.insert).toHaveBeenCalledWith(expect.objectContaining({ state: 'draft' }));
+      expect(mocks.supabase.rpc).toHaveBeenCalledWith('test_saved_datasource', { p_datasource_id: 'datasource-1' });
+    }
+    if (action === 'edit') {
       expect(mocks.supabase.rpc).toHaveBeenCalledWith(
         'create_datasource_test_job',
         expect.objectContaining({
@@ -226,7 +247,7 @@ describe.each(['create', 'edit', 'edit-skip-test', 'encrypt'])('%s FILE contract
   });
 });
 
-it.each(['create', 'edit', 'edit-skip-test'])(
+it.each(['create', 'edit'])(
   '%s encodes environment-supplied FILE content before submission',
   async (action) => {
     vi.stubEnv('TEST_SA_JSON', RAW);

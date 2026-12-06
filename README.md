@@ -326,7 +326,7 @@ username=${DB_USER}
 password=${DB_PASSWORD}
 ```
 
-Then create the datasource. This tests the connection first and only saves on success:
+Then create the datasource. This validates the file, saves a draft, and tests its saved connection. If testing fails, retry the same ID with `datasources test` or correct its settings with `datasources edit`:
 
 ```bash
 supaflow datasources create --from my_postgres.env
@@ -361,8 +361,7 @@ supaflow datasources list                          # List all datasources
 supaflow datasources get <identifier>              # View details + config (by UUID or api_name)
 supaflow datasources get <identifier> --output <file>  # Export config as env file (for editing)
 supaflow datasources test <identifier>             # Re-test connection
-supaflow datasources edit <identifier> --from <file>  # Update configs from env file (tests first)
-supaflow datasources edit <identifier> --from <file> --skip-test  # Update without testing
+supaflow datasources edit <identifier> --from <file>  # Update settings (disabled datasources save without testing)
 supaflow datasources disable <identifier>          # Set state to inactive
 supaflow datasources enable <identifier>           # Set state to active
 supaflow datasources refresh <identifier>          # Trigger schema refresh

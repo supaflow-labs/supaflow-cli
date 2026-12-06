@@ -16,6 +16,7 @@ export interface PollResult {
 export async function pollJobUntilDone(
   supabase: SupabaseClient,
   jobId: string,
+  options: { cancelOnTimeout?: boolean } = {},
 ): Promise<PollResult> {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -42,6 +43,11 @@ export async function pollJobUntilDone(
     await wait(POLL_INTERVAL_MS);
   }
 
+  if (options.cancelOnTimeout) {
+    const { data, error } = await supabase.rpc('cancel_job', { p_job_id: jobId });
+    const detail = data && !error ? 'Cancellation requested.' : 'Cancellation could not be confirmed.';
+    throw new CliError(`Connection test timed out. ${detail} Job: ${jobId}.`, ErrorCode.API_ERROR);
+  }
   throw new CliError(
     'Connection test timed out. Check the Supaflow web UI for details.',
     ErrorCode.API_ERROR,

@@ -73,6 +73,15 @@ describe('mergeEnvWithSchema', () => {
     expect(errors[0]).toContain('newRequired');
   });
 
+  it('requires a conditional property only when its controller makes it visible', () => {
+    const schema = [
+      prop('privateKey', { required: true, relatedPropertyNameAndValue: ['authMethod', 'KEY'] }),
+      prop('authMethod', { defaultValue: 'PASSWORD' }),
+    ];
+    expect(mergeEnvWithSchema({}, schema).errors).toEqual([]);
+    expect(mergeEnvWithSchema({ authMethod: 'KEY' }, schema).errors).toHaveLength(1);
+  });
+
   it('warns on unknown env keys', () => {
     const schema = [prop('host')];
     const env = { host: 'localhost', removedProp: 'value' };
