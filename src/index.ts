@@ -1,3 +1,5 @@
+import { handleError } from './lib/errors.js';
+import { registerDbtCommands } from './commands/dbt.js';
 import { Command } from 'commander';
 import { VERSION } from './version.js';
 import { registerAuthCommands } from './commands/auth.js';
@@ -33,6 +35,7 @@ registerWorkspacesCommands(program);
 registerDatasourcesCommands(program);
 registerPipelinesCommands(program);
 registerProjectsCommands(program);
+registerDbtCommands(program);
 registerJobsCommands(program);
 registerEncryptCommand(program);
 registerConnectorsCommands(program);
@@ -41,4 +44,4 @@ registerDocsCommand(program);
 registerMcpCommand(program);
 registerAgentsCommands(program);
 
-program.parse();
+program.parseAsync().catch(error => handleError(error, Boolean(program.opts().json)));

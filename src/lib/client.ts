@@ -9,7 +9,7 @@ function getEnvOverride(): { url: string; anonKey: string } | null {
   return null;
 }
 
-function getBootstrapUrl(): string {
+export function getBootstrapUrl(): string {
   return process.env.SUPAFLOW_APP_URL || 'https://app.supa-flow.io';
 }
 

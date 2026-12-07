@@ -515,8 +515,8 @@ supaflow pipelines sync <identifier> --full-resync --reset-target
 The sync command returns a job ID. Monitor it with lightweight polling, then get full details:
 
 ```bash
-# Lightweight polling (4 fields, fast)
-supaflow jobs status <job-id>
+# Poll job.id, job.status, job.statusMessage, and job.updatedAt
+supaflow jobs status <job-id> --summary --json
 
 # Full details with per-object metrics (after job completes)
 supaflow jobs get <job-id>
@@ -637,7 +637,7 @@ supaflow jobs list --filter type=pipeline_run
 supaflow jobs list --filter pipeline=<pipeline-uuid>
 
 # Lightweight status check (for polling)
-supaflow jobs status <job-id>
+supaflow jobs status <job-id> --summary
 
 # Cancel a queued, picked, or running job
 supaflow jobs cancel <job-id>

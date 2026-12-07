@@ -1,3 +1,4 @@
+import { requestDbt } from './dbt.js';
 import { Command, Option } from 'commander';
 import { withAuth, type AuthContext } from '../lib/middleware.js';
 import {
@@ -82,6 +83,7 @@ export function registerProjectsCommands(program: Command): void {
     .command('create')
     .description('Create a new project')
     .requiredOption('--name <name>', 'Project name')
+    .option('--target-namespace <name>', 'Target namespace for a scratch dbt project')
     .requiredOption('--destination <identifier>', 'Destination datasource ID or api_name')
     .addOption(
       new Option('--type <type>', 'Project type (pipeline|transformation)')
@@ -90,9 +92,18 @@ export function registerProjectsCommands(program: Command): void {
     )
     .action(
       withAuth(
-        async (ctx: AuthContext, opts: { name: string; destination: string; type: string }) => {
+        async (
+          ctx: AuthContext,
+          opts: { name: string; destination: string; type: string; targetNamespace?: string },
+        ) => {
           const { supabase, workspaceId, outputOptions, conn } = ctx;
 
+          if (opts.targetNamespace && opts.type !== 'transformation') {
+            throw new CliError(
+              'A target namespace requires a transformation project.',
+              ErrorCode.INVALID_INPUT,
+            );
+          }
           // Resolve destination datasource
           let destQuery = supabase
             .from('datasources_with_access')
@@ -114,6 +125,20 @@ export function registerProjectsCommands(program: Command): void {
           }
 
           const apiName = generateApiName(opts.name);
+          if (opts.type === 'transformation') {
+            const result = await requestDbt(ctx, 'dbt_projects_create', {
+              target_namespace: opts.targetNamespace,
+              name: opts.name,
+              api_name: apiName,
+              warehouse_datasource_id: dest.id,
+            });
+            printOutput(
+              outputOptions.json
+                ? formatGetJson(result)
+                : `Project ${result.project.id} created. Initialization job: ${result.init_job_id}`,
+            );
+            return;
+          }
           const jwtPayload = JSON.parse(
             atob(conn.bearerToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')),
           );
