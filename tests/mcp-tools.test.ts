@@ -32,6 +32,7 @@ import {
   generateCapabilityAwareConfig,
 } from '../src/lib/pipeline-config.js';
 
+const fixtureId = '11111111-1111-4111-8111-111111111111';
 const defByName = new Map(listToolDefinitions().map((d) => [d.name, d]));
 
 describe('MCP keyless identity policy', () => {
@@ -105,7 +106,11 @@ function cliLeafCommandNames(): string[] {
     for (const child of command.commands) {
       const path = [...prefix, child.name()];
       if (child.commands.length > 0) visit(child, path);
-      else names.add(path.join('_').replaceAll('-', '_'));
+      else {
+        const name = path.join('_').replaceAll('-', '_');
+        // The public MCP name predates the plural CLI command group.
+        names.add(name === 'dbt_runs_results' ? 'dbt_run_results' : name);
+      }
     }
   };
   visit(program, []);
@@ -115,7 +120,7 @@ function cliLeafCommandNames(): string[] {
 describe('MCP tool surface', () => {
   it('passes dbt source on stdin and keeps paths separate from Commander options', () => {
     const argv = buildSupaflowArgv('dbt_files_save', {
-      project_id: 'p',
+      project_id: fixtureId,
       path: '--example.sql',
       expected_revision: 2,
       content: 'select 1',
@@ -128,13 +133,13 @@ describe('MCP tool surface', () => {
       '--expected-revision=2',
       '--json',
       '--',
-      'p',
+      fixtureId,
       '--example.sql',
     ]);
   });
-  it('exposes 68 unique tools', () => {
+  it('exposes 83 unique tools', () => {
     const names = TOOLS.map((t) => t.name);
-    expect(TOOLS.length).toBe(68);
+    expect(TOOLS.length).toBe(83);
     expect(new Set(names).size).toBe(names.length);
   });
 
@@ -490,4 +495,44 @@ describe('MCP new-datasource role forwarding', () => {
       buildSupaflowArgv('datasources_create', { from_file: 'source.env', role: 'SOURCE' }),
     ).toEqual(['datasources', 'create', '--from', 'source.env', '--role', 'SOURCE', '--json']);
   });
+});
+
+it('passes dbt variables and reviewed Git changes as literal arguments', () => {
+  const argv = buildSupaflowArgv('dbt_execute', {
+    project_id: fixtureId,
+    command: 'seed',
+    vars: { label: 'two words' },
+    threads: 3,
+    full_refresh: true,
+  });
+  expect(argv).toEqual(
+    expect.arrayContaining([
+      '--command=seed',
+      '--vars={"label":"two words"}',
+      '--threads=3',
+      '--full-refresh',
+    ]),
+  );
+  const changes = [
+    {
+      path: 'models/x.sql',
+      kind: 'upsert',
+      expected_head_blob_sha256: null,
+      expected_working_blob_sha256: 'a'.repeat(64),
+    },
+  ];
+  const gitArgs = buildSupaflowArgv('dbt_git_commit', {
+    project_id: fixtureId,
+    credential_id: fixtureId,
+    status_token: 's',
+    changes,
+    message: '--literal',
+  });
+  expect(gitArgs).toEqual(
+    expect.arrayContaining([
+      '--message=--literal',
+      '--changes=' + JSON.stringify(changes),
+      '--status-token=s',
+    ]),
+  );
 });

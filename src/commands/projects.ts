@@ -126,7 +126,7 @@ export function registerProjectsCommands(program: Command): void {
 
           const apiName = generateApiName(opts.name);
           if (opts.type === 'transformation') {
-            const result = await requestDbt(ctx, 'create_scratch', {
+            const result = await requestDbt(ctx, 'dbt_projects_create', {
               target_namespace: opts.targetNamespace,
               name: opts.name,
               api_name: apiName,
@@ -134,13 +134,8 @@ export function registerProjectsCommands(program: Command): void {
             });
             printOutput(
               outputOptions.json
-                ? formatGetJson({
-                    id: result.projectId,
-                    name: opts.name,
-                    api_name: apiName,
-                    init_job_id: result.initJobId,
-                  })
-                : `Project ${result.projectId} created. Initialization job: ${result.initJobId}`,
+                ? formatGetJson(result)
+                : `Project ${result.project.id} created. Initialization job: ${result.init_job_id}`,
             );
             return;
           }

@@ -64,7 +64,7 @@ describe('project creation types through CLI and stdio MCP', () => {
   it('provisions scratch source when creating a transformation project', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(Response.json({ projectId: 'p', initJobId: 'j' }));
+      .mockResolvedValue(Response.json({ project: { id: 'p' }, init_job_id: 'j' }));
     await program().parseAsync([
       'node',
       'test',
@@ -75,13 +75,17 @@ describe('project creation types through CLI and stdio MCP', () => {
       }),
     ]);
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
-      operation: 'create_scratch',
+      operation: 'dbt_projects_create',
       input: {
         name: 'Audience',
         api_name: 'audience',
         warehouse_datasource_id: 'destination-1',
         workspace_id: 'workspace-1',
       },
+    });
+    expect(JSON.parse(vi.mocked(console.log).mock.calls.at(-1)![0])).toEqual({
+      project: { id: 'p' },
+      init_job_id: 'j',
     });
     expect(mocks.insert).not.toHaveBeenCalled();
   });
@@ -108,15 +112,15 @@ describe('project creation types through CLI and stdio MCP', () => {
   it.each(['activation', 'ingestion', 'unknown'])(
     'rejects %s through CLI and MCP argv before database access',
     async (type) => {
-      for (const args of [
-        [...baseArgs, '--type', type],
+      expect(() =>
         buildSupaflowArgv('projects_create', { name: 'Audience', destination: 'warehouse', type }),
-      ]) {
-        await expect(program().parseAsync(['node', 'test', ...args])).rejects.toMatchObject({
-          code: 'commander.invalidArgument',
-        });
-        expect(mocks.from).not.toHaveBeenCalled();
-      }
+      ).toThrow(/type.*allowed values/);
+      await expect(
+        program().parseAsync(['node', 'test', ...baseArgs, '--type', type]),
+      ).rejects.toMatchObject({
+        code: 'commander.invalidArgument',
+      });
+      expect(mocks.from).not.toHaveBeenCalled();
     },
   );
 });

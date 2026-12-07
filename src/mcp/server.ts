@@ -20,6 +20,8 @@
 // or the host ~/.supaflow/config.json (OAuth or API key). Each child invocation
 // rereads credentials; the CLI refreshes OAuth tokens without exposing them to MCP.
 
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import { dbtInterfaces, dbtFieldSchema, dbtPositionals, dbtFlag, dbtOptionKind } from '../lib/dbtOperations.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -88,6 +90,7 @@ interface ToolSpec {
   destructive?: boolean;
   json?: boolean;
   timeoutMs?: number;
+  stdinField?: string;
   inputSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   build?: (args: ToolArgs) => string[];
@@ -651,131 +654,45 @@ const AUTHORING_TOOLS: ToolSpec[] = [
   },
 ];
 export const TOOLS: ToolSpec[] = [
-  {
-    name: 'dbt_projects_list',
-    description: 'List dbt projects',
-    readOnly: true,
-    inputSchema: {
-      type: 'object',
-      properties: { offset: { type: 'integer' }, limit: { type: 'integer' } },
-      required: [],
-      additionalProperties: false,
-    },
-    build: (a) => {
-      const v = ['dbt', 'projects', 'list'];
-      if (a.limit !== undefined) v.push(`--limit=${a.limit}`);
-      if (a.offset !== undefined) v.push(`--offset=${a.offset}`);
-      return v;
-    },
-  },
-  {
-    name: 'dbt_projects_get',
-    description: 'Read a dbt project',
-    readOnly: true,
-    inputSchema: {
-      type: 'object',
-      properties: { project_id: { type: 'string' } },
-      required: ['project_id'],
-      additionalProperties: false,
-    },
-    build: (a) => {
-      return ['dbt', 'projects', 'get', '--', a.project_id];
-    },
-  },
-  {
-    name: 'dbt_files_list',
-    description: 'List source files and revision',
-    readOnly: true,
-    inputSchema: {
-      type: 'object',
-      properties: { project_id: { type: 'string' } },
-      required: ['project_id'],
-      additionalProperties: false,
-    },
-    build: (a) => {
-      return ['dbt', 'files', 'list', '--', a.project_id];
-    },
-  },
-  {
-    name: 'dbt_files_get',
-    description: 'Read a source file and revision',
-    readOnly: true,
-    inputSchema: {
-      type: 'object',
-      properties: { project_id: { type: 'string' }, path: { type: 'string' } },
-      required: ['project_id', 'path'],
-      additionalProperties: false,
-    },
-    build: (a) => {
-      return ['dbt', 'files', 'get', '--', a.project_id, a.path];
-    },
-  },
-  {
-    name: 'dbt_files_save',
-    description: 'Save one file at the expected revision',
-    write: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project_id: { type: 'string' },
-        path: { type: 'string' },
-        expected_revision: { type: 'integer' },
-        content: { type: 'string' },
+  ...dbtInterfaces.map((spec): ToolSpec => {
+    const fields = [...spec.required, ...spec.optional];
+    return {
+      name: spec.tool,
+      timeoutMs: 90000,
+      description: spec.description,
+      readOnly: spec.readOnly,
+      write: !spec.readOnly,
+      destructive: spec.tool === 'dbt_git_discard',
+      stdinField: fields.includes('content') ? 'content' : undefined,
+      inputSchema: {
+        type: 'object',
+        properties: Object.fromEntries(fields.map((f) => [f, dbtFieldSchema(f)])),
+        required: spec.required,
+        additionalProperties: false,
       },
-      required: ['project_id', 'path', 'expected_revision', 'content'],
-      additionalProperties: false,
-    },
-    build: (a) => {
-      if (typeof a.content !== 'string') throw new Error('File content is required.');
-      return [
-        'dbt',
-        'files',
-        'save',
-        '--file=-',
-        `--expected-revision=${a.expected_revision}`,
-        '--',
-        a.project_id,
-        a.path,
-      ];
-    },
-  },
-  {
-    name: 'dbt_execute',
-    description: 'Queue a dbt command',
-    write: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        project_id: { type: 'string' },
-        command: { type: 'string', enum: ['compile', 'run', 'test', 'build'] },
-        select: { type: 'array', items: { type: 'string' } },
-        exclude: { type: 'array', items: { type: 'string' } },
+      build: (args) => {
+        const argv = ['dbt', ...spec.command.split(' ')];
+        if (fields.includes('content') && typeof args.content !== 'string') {
+          throw new Error('File content is required.');
+        }
+        const positional = dbtPositionals(spec);
+        for (const field of fields) {
+          const value = args[field];
+          if (positional.includes(field) || value === undefined) continue;
+          const flag = dbtFlag(field);
+          const kind = dbtOptionKind(field);
+          if (field === 'content') argv.push('--file=-');
+          else if (kind === 'boolean') {
+            if (value) argv.push(flag);
+          } else if (kind === 'selectors') {
+            for (const selector of value) argv.push(flag + '=' + selector);
+          } else argv.push(flag + '=' + (kind === 'json' ? JSON.stringify(value) : String(value)));
+        }
+        if (positional.length) argv.push('--', ...positional.map(field => args[field]));
+        return argv;
       },
-      required: ['project_id', 'command'],
-      additionalProperties: false,
-    },
-    build: (a) => {
-      const v = ['dbt', 'execute', `--command=${a.command}`];
-      for (const flag of ['select', 'exclude']) {
-        for (const value of a[flag] ?? []) v.push(`--${flag}=${value}`);
-      }
-      return [...v, '--', a.project_id];
-    },
-  },
-  {
-    name: 'dbt_run_results',
-    description: 'Read per-node results and compiled SQL for a job',
-    readOnly: true,
-    inputSchema: {
-      type: 'object',
-      properties: { job_id: { type: 'string' } },
-      required: ['job_id'],
-      additionalProperties: false,
-    },
-    build: (a) => {
-      return ['dbt', 'run', 'results', '--', a.job_id];
-    },
-  },
+    };
+  }),
   ...(CONNECTOR_AUTHORING_ENABLED ? AUTHORING_TOOLS : []),
   // ---------- read-only ----------
   {
@@ -1008,11 +925,10 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'jobs_status',
-    description:
-      'Lightweight job status by id (for polling). Returns id, job_status, status_message, job_response.',
+    description: 'Returns lightweight status for polling one job.',
     readOnly: true,
     inputSchema: jobIdSchema,
-    build: (a) => ['jobs', 'status', a.id],
+    build: (a) => ['jobs', 'status', a.id, '--summary'],
   },
   {
     name: 'jobs_cancel',
@@ -1796,11 +1712,29 @@ export function getToolSpec(name: string) {
   return BY_NAME.get(name) || null;
 }
 
+const emptyInputSchema = { type: 'object' as const, properties: {}, additionalProperties: false };
+const schemaValidator = new AjvJsonSchemaValidator();
+
+function validateToolInput(spec: ToolSpec, args: ToolArgs) {
+  const validate = schemaValidator.getValidator(spec.inputSchema ?? emptyInputSchema);
+  const result = validate(args);
+  if (!result.valid) {
+    const message = result.errorMessage
+      .replace(/(^|, )data((?:\/[\w.-]+)+)/g, (_, prefix, path: string) =>
+        prefix + path.slice(1).replaceAll('/', '.'))
+      .replace(/\bmust be (array|integer|object|string|number|boolean)\b/g, (_, type: string) =>
+        'must be ' + (/^[aio]/.test(type) ? 'an ' : 'a ') + type)
+      .replace(/(^|, )data must have required property '([^']+)'/g, '$1$2 is required');
+    throw new Error(`Invalid arguments for ${spec.name}: ${message}`);
+  }
+}
+
 export function buildSupaflowArgv(name: string, args: ToolArgs = {}) {
   const spec = BY_NAME.get(name);
   if (!spec) throw new Error(`Unknown tool: ${name}`);
   if (!spec.build) throw new Error(`Tool ${name} does not map directly to one CLI argv.`);
-  const argv = [...spec.build(args || {})];
+  validateToolInput(spec, args);
+  const argv = [...spec.build(args)];
   if (spec.json !== false) {
     const endOptions = argv.indexOf('--');
     if (endOptions < 0) argv.push('--json');
@@ -1856,7 +1790,7 @@ async function runSupaflow(spec: ToolSpec, args: ToolArgs) {
   return execSupaflowArgv(
     argv,
     spec.timeoutMs || 60000,
-    spec.name === 'dbt_files_save' ? args.content : undefined,
+    spec.stdinField ? args[spec.stdinField] : undefined,
   );
 }
 
@@ -2083,7 +2017,7 @@ export function listToolDefinitions() {
   return TOOLS.map((t) => ({
     name: t.name,
     description: t.description,
-    inputSchema: t.inputSchema || { type: 'object', properties: {}, additionalProperties: false },
+    inputSchema: t.inputSchema ?? emptyInputSchema,
     outputSchema: t.outputSchema,
     annotations: {
       readOnlyHint: !!t.readOnly,
@@ -2100,7 +2034,7 @@ export function createServer() {
     {
       capabilities: { tools: {} },
       instructions:
-        'For dbt model authoring use dbt_files_list/get/save, dbt_execute, and dbt_run_results to verify each test.',
+        'Use dbt_projects_import for Git projects, dbt_git_status before branch edits, and dbt_files_list/get/save for source. Queue commands with dbt_execute, wait for the job with jobs_status, then inspect each test with dbt_run_results. Use dbt_docs_get, dbt_lineage, dbt_catalog and dbt_preview for exploration.',
     },
   );
 
@@ -2116,6 +2050,7 @@ export function createServer() {
     }
     try {
       if (spec.handler) {
+        validateToolInput(spec, args);
         return await spec.handler(args);
       }
       const out = await runSupaflow(spec, args);

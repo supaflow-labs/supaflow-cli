@@ -1,6 +1,6 @@
 {
   "name": "@getsupaflow/cli",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Manage data pipelines, build custom Python connectors, and connect AI assistants to Supaflow with its CLI and MCP server.",
   "type": "module",
   "bin": {

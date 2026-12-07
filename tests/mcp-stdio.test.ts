@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -28,7 +30,7 @@ function collect(stream: NodeJS.ReadableStream): { value: string } {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('supaflow mcp stdio', () => {
-  it('emits only valid JSON-RPC and lists 68 tools', async () => {
+  it('emits only valid JSON-RPC and lists 83 tools', async () => {
     const child = spawn(process.execPath, [DIST, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
     const out = collect(child.stdout);
     child.stdin.write(init);
@@ -40,7 +42,7 @@ describe('supaflow mcp stdio', () => {
     const lines = out.value.split('\n').filter((l) => l.trim());
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) expect(JSON.parse(l).jsonrpc).toBe('2.0'); // throws if non-JSON leaked
-    expect(lines.map((l) => JSON.parse(l)).find((m) => m.id === 2)?.result?.tools?.length).toBe(68);
+    expect(lines.map((l) => JSON.parse(l)).find((m) => m.id === 2)?.result?.tools?.length).toBe(83);
   }, 10000);
 
   it.each(['oauth', 'api_key'])(
@@ -218,4 +220,38 @@ describe('supaflow mcp stdio', () => {
       });
     expect(sawServerResponse).toBe(false);
   }, 10000);
+});
+
+describe('stdio MCP input boundary', () => {
+  const client = new Client({ name: 'validation-test', version: '1' });
+  beforeAll(async () => {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [DIST, 'mcp'],
+        env: { SUPAFLOW_CLI_ENTRY: STUB },
+      }),
+    );
+  });
+  afterAll(() => client.close());
+  const project_id = '11111111-1111-4111-8111-111111111111';
+  it.each([
+    ['dbt_execute', { project_id, command: 'run', select: 'stg_orders' }, /select.*array/i],
+    ['dbt_files_list', {}, /required.*project_id|project_id.*required/i],
+    ['dbt_files_list', { project_id: 'invalid' }, /project_id.*uuid/i],
+    ['dbt_execute', { project_id, command: 'run', threads: 33 }, /threads.*32/i],
+    ['auth_status', { unexpected: true }, /additional properties/i],
+    ['pipelines_create_from_plan', {}, /plan_id is required/i],
+  ] as const)(
+    'rejects invalid %s input before invoking the stub CLI',
+    async (name, args, error) => {
+      const reply = await client.callTool({ name, arguments: args });
+      const content = reply.content as { text: string }[];
+      expect(content[0].text).toMatch(error);
+      expect(reply.isError).toBe(true);
+    },
+  );
+  it('instructs clients to wait for jobs before reading results', () => {
+    expect(client.getInstructions()).toMatch(/dbt_execute.*jobs_status.*dbt_run_results/s);
+  });
 });

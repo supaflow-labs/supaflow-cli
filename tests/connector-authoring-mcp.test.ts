@@ -35,7 +35,7 @@ describe('inactive authoring MCP wrappers in a test-enabled build', () => {
         )
         .sort(),
     );
-    expect(new Set(TOOLS.map((tool) => tool.name)).size).toBe(68);
+    expect(new Set(TOOLS.map((tool) => tool.name)).size).toBe(83);
   });
 
   it.each([

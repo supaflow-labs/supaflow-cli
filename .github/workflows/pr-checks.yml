@@ -43,8 +43,17 @@ jobs:
           src/lib/connector-environment.ts
           src/lib/connector-authoring-prerequisites.ts
           src/commands/connector-authoring.ts
+      - name: Check out the reviewed hosted tool contract
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: supaflow-labs/supaflow-ai-plugins
+          ref: main
+          path: .ci/ai-plugins
+          sparse-checkout: contracts
+          persist-credentials: false
       - run: npm test
         env:
+          SUPAFLOW_HOSTED_TOOLS_CONTRACT: .ci/ai-plugins/contracts/hosted-tools.json
           SUPAFLOW_TEST_UV: ${{ github.workspace }}/.venv-bootstrap-ci/bin/uv
       - run: node --test tests/publish-script.node.mjs
       - run: npm audit --omit=dev --audit-level=high

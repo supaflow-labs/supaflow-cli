@@ -169,20 +169,23 @@ export function registerJobsCommands(program: Command): void {
     );
 
   // -----------------------------------------------------------------------
-  // jobs status (lightweight -- 4 fields, for polling)
+  // jobs status
   // -----------------------------------------------------------------------
   jobs
     .command('status <id>')
-    .description('Check job status (lightweight, for polling)')
+    .description('Check job status; JSON includes the full job response by default')
+    .option('--summary', 'Return a compact job with ID, status, message and last update time')
     .action(
-      withAuth(async (ctx: AuthContext, id: string) => {
+      withAuth(async (ctx: AuthContext, id: string, opts: { summary?: boolean }) => {
         const { supabase, workspaceId, outputOptions } = ctx;
 
         assertUuid(id, 'Job ID');
 
-        const { data: job, error } = await supabase
-          .from('jobs')
-          .select('id, job_status, status_message, job_response')
+        const jobs = supabase.from('jobs');
+        const query = opts.summary || !outputOptions.json
+          ? jobs.select('id, job_status, status_message, updated_at')
+          : jobs.select('id, job_status, status_message, job_response');
+        const { data: job, error } = await query
           .eq('id', id)
           .eq('workspace_id', workspaceId)
           .single();
@@ -192,7 +195,13 @@ export function registerJobsCommands(program: Command): void {
         }
 
         if (outputOptions.json) {
-          printOutput(formatGetJson(job));
+          const result = opts.summary ? { job: {
+            id: job.id,
+            status: job.job_status,
+            statusMessage: job.status_message ?? null,
+            updatedAt: 'updated_at' in job ? job.updated_at ?? null : null,
+          } } : job;
+          printOutput(formatGetJson(result));
         } else {
           console.log(`${job.job_status}${job.status_message ? ': ' + job.status_message : ''}`);
         }

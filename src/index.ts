@@ -1,3 +1,4 @@
+import { handleError } from './lib/errors.js';
 import { registerDbtCommands } from './commands/dbt.js';
 import { Command } from 'commander';
 import { VERSION } from './version.js';
@@ -43,4 +44,4 @@ registerDocsCommand(program);
 registerMcpCommand(program);
 registerAgentsCommands(program);
 
-program.parse();
+program.parseAsync().catch(error => handleError(error, Boolean(program.opts().json)));
