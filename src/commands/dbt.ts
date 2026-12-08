@@ -8,7 +8,6 @@ import {
   dbtFlag,
   dbtOptionKind,
   dbtFieldDescriptions,
-  dbtCommands,
 } from '../lib/dbtOperations.js';
 import { getBootstrapUrl } from '../lib/client.js';
 import { withAuth, type AuthContext } from '../lib/middleware.js';
@@ -143,7 +142,6 @@ export function registerDbtCommands(program: Command) {
             throw new CliError(`${flag} requires valid JSON`, ErrorCode.INVALID_INPUT);
           }
         });
-      if (field === 'command') option.choices(dbtCommands);
       optionKeys.set(field, option.attributeName());
       cmd.addOption(option);
     }

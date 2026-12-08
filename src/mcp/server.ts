@@ -659,10 +659,12 @@ export const TOOLS: ToolSpec[] = [
     return {
       name: spec.tool,
       timeoutMs: 90000,
-      description: spec.description,
+      description: spec.destructive && spec.tool !== 'dbt_git_discard'
+        ? spec.description + ' Obtain explicit user confirmation of the affected target and scope.'
+        : spec.description,
       readOnly: spec.readOnly,
       write: !spec.readOnly,
-      destructive: spec.tool === 'dbt_git_discard',
+      destructive: spec.destructive,
       stdinField: fields.includes('content') ? 'content' : undefined,
       inputSchema: {
         type: 'object',
@@ -2034,7 +2036,7 @@ export function createServer() {
     {
       capabilities: { tools: {} },
       instructions:
-        'Use dbt_projects_import for Git projects, dbt_git_status before branch edits, and dbt_files_list/get/save for source. Queue commands with dbt_execute, wait for the job with jobs_status, then inspect each test with dbt_run_results. Use dbt_docs_get, dbt_lineage, dbt_catalog and dbt_preview for exploration.',
+        'Use dbt_projects_import for Git projects, dbt_git_status before branch edits, and dbt_files_list/get/save for source. Queue individual jobs with dbt_compile, dbt_run and dbt_test, wait for the job with jobs_status, then inspect each test with dbt_run_results. Use dbt_docs_get, dbt_lineage, dbt_catalog and dbt_preview for exploration.',
     },
   );
 
