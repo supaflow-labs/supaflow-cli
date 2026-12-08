@@ -40,6 +40,14 @@ it.skipIf(standalone)(
       contract.tools.filter((name: string) => name.startsWith('dbt_')).sort(),
     );
     for (const t of tools) {
+      const options = contract.dbtCommandOptionalFields[t.name];
+      if (options) {
+        expect(Object.keys(t.inputSchema.properties).sort()).toEqual(['project_id', ...options].sort());
+        expect(t.annotations.readOnlyHint).toBe(false);
+        expect(t.annotations.destructiveHint).toBe(
+          ['dbt_compile', 'dbt_seed', 'dbt_run', 'dbt_test', 'dbt_snapshot', 'dbt_build', 'dbt_docs_generate'].includes(t.name),
+        );
+      }
       // The local CLI session supplies workspace_id for every request.
       expect(['workspace_id', ...t.inputSchema.required].sort()).toEqual(
         [...contract.dbtRequiredFields[t.name]].sort(),
@@ -51,7 +59,7 @@ it.skipIf(standalone)(
 it('publishes the app field limits and routes run results through the plural command', () => {
   const defs = listToolDefinitions();
   const schema = (name: string) => defs.find((t) => t.name === name)!.inputSchema.properties;
-  expect(schema('dbt_execute').threads).toMatchObject({ minimum: 1, maximum: 32 });
+  expect(schema('dbt_run').threads).toMatchObject({ minimum: 1, maximum: 32 });
   expect(schema('dbt_files_save').content).toMatchObject({ maxLength: 1048576 });
   expect(schema('dbt_run_results').job_id).toMatchObject({ format: 'uuid' });
   const program = new Command();
@@ -140,6 +148,12 @@ it('passes every dbt tool through Commander to the shared API without changing i
   }
 });
 
+it('rejects the retired execute command', () => {
+  const result = spawnSync(process.execPath, ['bin/supaflow.mjs', 'dbt', 'execute', 'project', '--command', 'run'], { encoding: 'utf8' });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/unknown command ['"]execute['"]/i);
+});
+
 it('consumes exactly one selector per flag before a project ID', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -148,7 +162,7 @@ it('consumes exactly one selector per flag before a project ID', async () => {
   await program.parseAsync(
     [
       'dbt',
-      'execute',
+      'run',
       '--select',
       'a',
       '--select',
@@ -156,8 +170,6 @@ it('consumes exactly one selector per flag before a project ID', async () => {
       '--exclude',
       'slow',
       'project',
-      '--command',
-      'run',
     ],
     { from: 'user' },
   );
@@ -169,7 +181,7 @@ it('consumes exactly one selector per flag before a project ID', async () => {
 });
 
 it.each([
-  ['execute', ['p', '--command', 'run', '--vars', 'sensitive-marker'], '--vars'],
+  ['run', ['p', '--vars', 'sensitive-marker'], '--vars'],
   ['git', ['commit', 'p', '--changes', 'sensitive-marker'], '--changes'],
 ])('reports an invalid %s flag through the built CLI', (command, args, flag) => {
   const result = spawnSync(process.execPath, ['dist/index.js', '--json', 'dbt', command, ...args], {
@@ -220,7 +232,7 @@ it('preserves a stale save as a conflict for CLI and stdio callers', async () =>
 });
 
 it('names an invalid selector in plain language', () => {
-  expect(() => buildSupaflowArgv('dbt_execute', { project_id: fixtureId, command: 'run', select: 'orders' }))
+  expect(() => buildSupaflowArgv('dbt_run', { project_id: fixtureId, select: 'orders' }))
     .toThrow('select must be an array');
 });
 

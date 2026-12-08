@@ -137,9 +137,9 @@ describe('MCP tool surface', () => {
       '--example.sql',
     ]);
   });
-  it('exposes 83 unique tools', () => {
+  it('exposes 92 unique tools', () => {
     const names = TOOLS.map((t) => t.name);
-    expect(TOOLS.length).toBe(83);
+    expect(TOOLS.length).toBe(92);
     expect(new Set(names).size).toBe(names.length);
   });
 
@@ -498,16 +498,15 @@ describe('MCP new-datasource role forwarding', () => {
 });
 
 it('passes dbt variables and reviewed Git changes as literal arguments', () => {
-  const argv = buildSupaflowArgv('dbt_execute', {
+  const argv = buildSupaflowArgv('dbt_seed', {
     project_id: fixtureId,
-    command: 'seed',
     vars: { label: 'two words' },
     threads: 3,
     full_refresh: true,
   });
   expect(argv).toEqual(
     expect.arrayContaining([
-      '--command=seed',
+      'seed',
       '--vars={"label":"two words"}',
       '--threads=3',
       '--full-refresh',

@@ -47,7 +47,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: supaflow-labs/supaflow-ai-plugins
-          ref: main
+          ref: 0ee2a54840b4f5abe57210e668cdc0720e6f9f30 # Structured dbt contract for CLI 0.11.0
           path: .ci/ai-plugins
           sparse-checkout: contracts
           persist-credentials: false

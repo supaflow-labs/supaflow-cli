@@ -30,7 +30,7 @@ function collect(stream: NodeJS.ReadableStream): { value: string } {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('supaflow mcp stdio', () => {
-  it('emits only valid JSON-RPC and lists 83 tools', async () => {
+  it('emits only valid JSON-RPC and lists 92 tools', async () => {
     const child = spawn(process.execPath, [DIST, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
     const out = collect(child.stdout);
     child.stdin.write(init);
@@ -42,7 +42,7 @@ describe('supaflow mcp stdio', () => {
     const lines = out.value.split('\n').filter((l) => l.trim());
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) expect(JSON.parse(l).jsonrpc).toBe('2.0'); // throws if non-JSON leaked
-    expect(lines.map((l) => JSON.parse(l)).find((m) => m.id === 2)?.result?.tools?.length).toBe(83);
+    expect(lines.map((l) => JSON.parse(l)).find((m) => m.id === 2)?.result?.tools?.length).toBe(92);
   }, 10000);
 
   it.each(['oauth', 'api_key'])(
@@ -236,10 +236,14 @@ describe('stdio MCP input boundary', () => {
   afterAll(() => client.close());
   const project_id = '11111111-1111-4111-8111-111111111111';
   it.each([
-    ['dbt_execute', { project_id, command: 'run', select: 'stg_orders' }, /select.*array/i],
+    ['dbt_run', { project_id, select: 'stg_orders' }, /select.*array/i],
+    ['dbt_parse', { project_id, select: ['orders'] }, /additional properties/i],
+    ['dbt_list', { project_id, threads: 1 }, /additional properties/i],
+    ['dbt_test', { project_id, full_refresh: true }, /additional properties/i],
+    ['dbt_compile', { project_id, command: 'build' }, /additional properties/i],
     ['dbt_files_list', {}, /required.*project_id|project_id.*required/i],
     ['dbt_files_list', { project_id: 'invalid' }, /project_id.*uuid/i],
-    ['dbt_execute', { project_id, command: 'run', threads: 33 }, /threads.*32/i],
+    ['dbt_run', { project_id, threads: 33 }, /threads.*32/i],
     ['auth_status', { unexpected: true }, /additional properties/i],
     ['pipelines_create_from_plan', {}, /plan_id is required/i],
   ] as const)(
@@ -252,6 +256,6 @@ describe('stdio MCP input boundary', () => {
     },
   );
   it('instructs clients to wait for jobs before reading results', () => {
-    expect(client.getInstructions()).toMatch(/dbt_execute.*jobs_status.*dbt_run_results/s);
+    expect(client.getInstructions()).toMatch(/dbt_test.*jobs_status.*dbt_run_results/s);
   });
 });

@@ -6,20 +6,35 @@ export interface DbtInterface {
   required: string[];
   optional: string[];
   positional?: string[];
+  destructive?: boolean;
 }
-export const dbtCommands = [
-  'parse',
-  'list',
-  'compile',
-  'seed',
-  'run',
-  'test',
-  'snapshot',
-  'build',
-  'docs_generate',
-  'source_freshness',
-];
+const commandDescriptions = {
+  parse: 'Parse the project and validate its manifest.',
+  list: 'List matching project resources.',
+  compile: 'Compile selected nodes to SQL. Project macros can execute SQL and change warehouse data during compilation.',
+  seed: 'Load selected seed files into warehouse tables. A full refresh can replace tables.',
+  run: 'Materialize selected models in the warehouse. A full refresh can replace tables.',
+  test: 'Run selected data tests. Configured tests can replace stored failure tables.',
+  snapshot: 'Update snapshot history in the warehouse.',
+  build: 'Build selected seeds, snapshots and models and run tests. A full refresh can replace tables.',
+  docs_generate: 'Compile and publish project documentation and catalog artifacts. Project macros can change warehouse data during compilation.',
+  source_freshness: 'Check selected sources against their configured freshness thresholds.',
+};
 export const dbtInterfaces: DbtInterface[] = [
+  ...Object.entries(commandDescriptions).map(([command, description]) => ({
+    tool: 'dbt_' + command,
+    command: command.replaceAll('_', '-'),
+    description: description + ' Returns a job ID.',
+    readOnly: false,
+    destructive: ['compile', 'seed', 'run', 'test', 'snapshot', 'build', 'docs_generate'].includes(command),
+    required: ['project_id'],
+    optional: [
+      ...(command === 'parse' ? [] : ['select', 'exclude']),
+      ...(command === 'list' ? [] : ['threads']),
+      'vars',
+      ...(['seed', 'run', 'build'].includes(command) ? ['full_refresh'] : []),
+    ],
+  })),
   {
     tool: 'dbt_projects_list',
     command: 'projects list',
@@ -55,20 +70,13 @@ export const dbtInterfaces: DbtInterface[] = [
   },
   {
     tool: 'dbt_files_save',
+    destructive: true,
     command: 'files save',
-    description: 'Save one source file at the expected revision.',
+    description: 'Create or overwrite one project source file at the expected revision.',
     readOnly: false,
     required: ['project_id', 'path', 'content', 'expected_revision'],
     optional: [],
     positional: ['project_id', 'path'],
-  },
-  {
-    tool: 'dbt_execute',
-    command: 'execute',
-    description: 'Queue a structured dbt command.',
-    readOnly: false,
-    required: ['project_id', 'command'],
-    optional: ['select', 'exclude', 'threads', 'vars', 'full_refresh'],
   },
   {
     tool: 'dbt_run_results',
@@ -83,7 +91,7 @@ export const dbtInterfaces: DbtInterface[] = [
   {
     tool: 'dbt_projects_import',
     command: 'projects import',
-    description: 'Import a dbt project from Git and queue provisioning.',
+    description: 'Create a new project from a Git repository and queue its initial checkout. Existing projects and the remote repository are unchanged.',
     readOnly: false,
     required: ['name', 'api_name', 'warehouse_datasource_id', 'remote_url', 'default_ref'],
     optional: ['target_namespace', 'project_subdirectory', 'credential_id', 'description'],
@@ -131,8 +139,9 @@ export const dbtInterfaces: DbtInterface[] = [
   },
   {
     tool: 'dbt_docs_save',
+    destructive: true,
     command: 'docs save',
-    description: 'Save model or column descriptions at the expected source revision.',
+    description: 'Replace the specified model or column descriptions in project YAML at the expected revision.',
     readOnly: false,
     required: ['project_id', 'job_id', 'model_path', 'expected_revision'],
     optional: ['description', 'columns'],
@@ -179,6 +188,7 @@ export const dbtInterfaces: DbtInterface[] = [
   },
   {
     tool: 'dbt_git_discard',
+    destructive: true,
     command: 'git discard',
     description:
       'Discard selected changes using their reviewed blob hashes. The skill must get explicit user confirmation before this tool call.',
@@ -218,6 +228,7 @@ export const dbtFieldDescriptions: Record<string, string> = {
   columns: 'JSON object mapping column names to their new descriptions',
   relation: 'Fully qualified relation name returned by the warehouse catalog',
 };
+
 export function dbtPositionals(spec: DbtInterface): string[] {
   return spec.positional ?? (spec.required.includes('project_id') ? ['project_id'] : []);
 }
@@ -244,7 +255,6 @@ const fieldSchemas: Record<string, Record<string, unknown>> = {
   project_subdirectory: { type: 'string' },
   description: { type: 'string' },
   content: { type: 'string', maxLength: 1048576 },
-  command: { type: 'string', enum: dbtCommands },
   full_refresh: { type: 'boolean' },
   include_logs: { type: 'boolean' },
   select: selectors,
