@@ -29,7 +29,11 @@ Use an interactive TTY. Check `npm whoami`; the authorized identity is `supa-flo
 
 Use the approved exact version, not `patch`, `minor` or `major`. The script checks clean `main` against the live remote, consistent version sources, absent local/remote tag, release identity and confirmed registry absence. It runs lint, build/tests and a package dry run, rechecks the checkout, publishes to npm, verifies the exact registry version, and creates/pushes only `v<version>` at the checked commit. `npm test` builds the package even when lifecycle scripts are disabled. Do not run another release while this process awaits browser approval.
 
+After npm accepts an upload, the script checks the exact version immediately. If npm returns `E404`, it retries the lookup every 30 seconds for up to 40 retries (20 minutes of waiting plus request time). Leave the terminal open. Only the lookup repeats. A different error, an unexpected version, or an invalid response stops verification before tagging.
+
 ## 3. Recover without republishing
+
+If the upload succeeded and verification stopped, **do not rerun the publisher**, even if the version still returns `E404`. Continue checking with `npm view @getsupaflow/cli@<version> version --prefer-online`. Once the exact version appears, use the tag recovery steps below with the original release commit.
 
 Inspect the exact version, commit, worktree, registry state and local/remote tag first:
 
