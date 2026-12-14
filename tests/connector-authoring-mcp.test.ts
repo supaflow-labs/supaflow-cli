@@ -60,43 +60,53 @@ describe('inactive authoring MCP wrappers in a test-enabled build', () => {
     expect(buildSupaflowArgv(name as string)).toEqual(['connectors', ...command, '--json']);
   });
 
-  it('forwards init identity and optional authoring inputs without interpreting them', () => {
-    expect(
-      buildSupaflowArgv('connectors_init', {
-        directory: '/tmp/new project',
-        name: 'ACME',
-        group: 'io.supaflow',
-        template: 'custom-source',
-        display_name: 'Acme records',
-        connector_version: '1.2.3.dev1',
-        requires_python: '>=3.14,<3.15',
-        offline: true,
-      }),
-    ).toEqual([
-      'connectors',
-      'init',
-      '/tmp/new project',
-      '--name',
-      'ACME',
-      '--group',
-      'io.supaflow',
-      '--template',
-      'custom-source',
-      '--display-name',
-      'Acme records',
-      '--connector-version',
-      '1.2.3.dev1',
-      '--requires-python',
-      '>=3.14,<3.15',
-      '--offline',
-      '--json',
-    ]);
-  });
+  it.each(['custom-source', 'custom-destination'])(
+    'forwards %s init identity and optional authoring inputs',
+    (template) => {
+      expect(
+        buildSupaflowArgv('connectors_init', {
+          directory: '/tmp/new project',
+          name: 'ACME',
+          group: 'io.supaflow',
+          template,
+          display_name: 'Acme records',
+          connector_version: '1.2.3.dev1',
+          requires_python: '>=3.14,<3.15',
+          offline: true,
+        }),
+      ).toEqual([
+        'connectors',
+        'init',
+        '/tmp/new project',
+        '--name',
+        'ACME',
+        '--group',
+        'io.supaflow',
+        '--template',
+        template,
+        '--display-name',
+        'Acme records',
+        '--connector-version',
+        '1.2.3.dev1',
+        '--requires-python',
+        '>=3.14,<3.15',
+        '--offline',
+        '--json',
+      ]);
+    },
+  );
 
   it('keeps live tests explicit and default build publication distinct from --output', () => {
     expect(buildSupaflowArgv('connectors_test', { live: false })).toEqual([
       'connectors',
       'test',
+      '--json',
+    ]);
+    expect(buildSupaflowArgv('connectors_test', { suite: 'projection' })).toEqual([
+      'connectors',
+      'test',
+      '--suite',
+      'projection',
       '--json',
     ]);
     expect(buildSupaflowArgv('connectors_test', { live: true })).toEqual([

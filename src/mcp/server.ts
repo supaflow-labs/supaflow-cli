@@ -39,6 +39,7 @@ import crypto from 'node:crypto';
 import { VERSION } from '../version.js';
 import { isSchemaObjectUnavailable } from '../lib/schema-availability.js';
 import { parseKeylessObjectHandling } from '../lib/pipeline-config.js';
+import { CONTRACT_SUITES } from '../lib/connector-toolchain.js';
 import { CONNECTOR_AUTHORING_ENABLED } from '../lib/connector-authoring-feature.js';
 
 const execFileP = promisify(execFile);
@@ -513,7 +514,7 @@ const AUTHORING_TOOLS: ToolSpec[] = [
   {
     name: 'connectors_init',
     description:
-      'Create a local connector project using the public SDK/toolchain. Requires Python and uv, without login. Does not deploy or reserve a group.',
+      'Create a local Python source or destination with the public SDK. Use custom-destination for a staged append example. Requires Python and uv, without login. Does not deploy or reserve a group.',
     write: true,
     timeoutMs: 300000,
     inputSchema: {
@@ -530,7 +531,10 @@ const AUTHORING_TOOLS: ToolSpec[] = [
           minLength: 1,
           description: 'Package group, for example com.acme. Ownership is checked at deployment.',
         },
-        template: { type: 'string', enum: ['custom-source', 'api-source', 'sql-source'] },
+        template: {
+          type: 'string',
+          enum: ['custom-source', 'custom-destination', 'api-source', 'sql-source'],
+        },
         display_name: { type: 'string' },
         connector_version: { type: 'string' },
         requires_python: { type: 'string' },
@@ -592,16 +596,21 @@ const AUTHORING_TOOLS: ToolSpec[] = [
   {
     name: 'connectors_test',
     description:
-      'Check the local connector and run portable/project tests. Live tests run only when live=true; no Supaflow login required.',
+      'Run project tests and SDK checks against the installed wheel. Choose one suite for a focused run. Live project tests require live=true without a suite.',
     write: true,
     timeoutMs: 300000,
     inputSchema: {
       type: 'object',
-      properties: { ...authoringProjectProperties, live: { type: 'boolean' } },
+      properties: {
+        ...authoringProjectProperties,
+        live: { type: 'boolean' },
+        suite: { type: 'string', enum: [...CONTRACT_SUITES] },
+      },
       additionalProperties: false,
     },
     build: (args) => {
       const argv = authoringArgv(['test'], args);
+      opt(argv, '--suite', args.suite);
       bool(argv, '--live', args.live);
       return argv;
     },

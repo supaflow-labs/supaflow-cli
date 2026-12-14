@@ -14,7 +14,7 @@ import {
 } from './connector-environment.js';
 
 type ConnectorTemplate = Omit<ReturnType<typeof renderCustomSourceTemplate>, 'templateId'> & {
-  templateId: 'custom-source' | 'api-source' | 'sql-source';
+  templateId: 'custom-source' | 'custom-destination' | 'api-source' | 'sql-source';
 };
 
 const METADATA_PATH = '.supaflow/template.json';

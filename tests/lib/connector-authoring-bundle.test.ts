@@ -20,7 +20,12 @@ const manifest = {
   projectRequiresPython: '>=3.12,<3.15',
   agentExecutionPython: '>=3.14,<3.15',
   requiredHostProtocol: 2,
-  templateVersions: { 'custom-source': 1, 'api-source': 1, 'sql-source': 1 },
+  templateVersions: {
+    'custom-source': 1,
+    'custom-destination': 1,
+    'api-source': 1,
+    'sql-source': 1,
+  },
   agentTargets: [
     {
       name: 'fixture-inventory',
@@ -106,3 +111,8 @@ it.each(['relative/assets', 'bad\0path'])(
     });
   },
 );
+
+it('loads the shipping authoring assets for the current CLI version', async () => {
+  const { bundle } = await readConnectorAuthoringBundle(join(process.cwd(), 'assets/connectors'));
+  expect(bundle.templateVersions['custom-destination']).toBe(1);
+});

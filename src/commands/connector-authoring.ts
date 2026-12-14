@@ -1,10 +1,12 @@
-import type { Command } from 'commander';
+import { Option, type Command } from 'commander';
 import { resolve } from 'node:path';
 import { formatGetJson, formatTable, printOutput } from '../lib/output.js';
 import {
   runConnectorToolchain,
   ToolchainTransportError,
   type AuthoringDiagnostics,
+  CONTRACT_SUITES,
+  type ContractCheck,
   type ToolchainRequest,
   type ConnectorAgentTarget,
 } from '../lib/connector-toolchain.js';
@@ -34,6 +36,13 @@ export type ConnectorAuthoringBootstrap = (
   projectDir: string,
   options: { operation: Operation; offline: boolean; signal: AbortSignal },
 ) => Promise<ConnectorAuthoringTools>;
+
+function checksText(checks: ContractCheck[]): string {
+  return formatTable(
+    ['SUITE', 'STATUS', 'DETAIL'],
+    checks.map((row) => [row.suite, row.status, row.detail]),
+  );
+}
 
 function doctorText(report: AuthoringDiagnostics): string {
   const rows = [
@@ -161,6 +170,7 @@ export function registerConnectorAuthoringCommands(
             uvExecutable: tools.uvExecutable,
             nodeExecutable: tools.nodeExecutable,
             offline: options.offline === true,
+            ...(operation === 'test' && options.suite ? { suite: options.suite } : {}),
             ...(operation === 'test' && options.live === true ? { live: true } : {}),
           },
         };
@@ -173,9 +183,16 @@ export function registerConnectorAuthoringCommands(
       if (controller.signal.aborted)
         throw new ToolchainTransportError('CANCELLED', 'Connector operation cancelled');
       if (!response.ok) {
-        failure(response.error.code, response.error.message);
+        if (options.suite && response.error.code === 'INVALID_REQUEST') {
+          failure(
+            'UNSUPPORTED_SUITE',
+            'This toolchain lacks contract suites. Use a CLI bundle with toolchain and testkit 0.1.1 or later.',
+          );
+        } else failure(response.error.code, response.error.message, response.error.checks);
       } else if (options.json) {
         printOutput(formatGetJson(response.result));
+      } else if ('tested' in response.result && response.result.checks) {
+        printOutput(checksText(response.result.checks));
       } else if ('diagnostics' in response.result) {
         printOutput(doctorText(response.result.diagnostics));
       } else if ('artifactDir' in response.result) {
@@ -185,7 +202,7 @@ export function registerConnectorAuthoringCommands(
           operation === 'check'
             ? 'Connector checks passed.'
             : operation === 'test'
-              ? 'Connector tests passed.'
+              ? 'Project pytest completed. This toolchain does not report SDK contract coverage.'
               : operation === 'manifest.generate'
                 ? 'Generated connector.yaml.'
                 : 'Connector manifest is current.',
@@ -210,9 +227,9 @@ export function registerConnectorAuthoringCommands(
       process.off('SIGTERM', terminate);
     }
 
-    function failure(code: string, message: string): void {
-      if (options.json) printOutput(JSON.stringify({ error: { code, message } }));
-      else console.error(`Error: ${message}`);
+    function failure(code: string, message: string, checks?: ContractCheck[]): void {
+      if (options.json) printOutput(JSON.stringify({ error: { code, message, checks } }));
+      else console.error(checks ? checksText(checks) : `Error: ${message}`);
       process.exitCode = code === 'CANCELLED' ? cancellationExit : 1;
     }
   };
@@ -230,7 +247,13 @@ export function registerConnectorAuthoringCommands(
   configure(
     connectors.command('test').description('Run connector contract and project tests'),
     'test',
-  ).option('--live', 'Explicitly include live integration tests');
+  )
+    .addOption(
+      new Option('--suite <name>', 'Run one local contract suite')
+        .choices(CONTRACT_SUITES)
+        .conflicts('live'),
+    )
+    .option('--live', 'Explicitly include live integration tests');
   configure(
     connectors.command('doctor').description('Report local authoring diagnostics'),
     'doctor',

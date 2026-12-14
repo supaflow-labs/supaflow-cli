@@ -23,7 +23,10 @@ function formatCapabilities(caps: string[]): string {
 }
 
 export function registerConnectorsCommands(program: Command): void {
-  const connectors = program.command('connectors').description('Browse available connectors');
+  const connectors = program
+    .command('connectors')
+    .alias('connector')
+    .description('Browse and develop connectors');
   if (CONNECTOR_AUTHORING_ENABLED) {
     const configuredCache = process.env.XDG_CACHE_HOME;
     const cacheHome =
