@@ -457,6 +457,16 @@ async function prepareEnvironment(
           '--only-binary=:all:',
           '--link-mode=copy',
           '--no-allow-empty-requirements',
+          // Local wheel previews can be rebuilt at the same version. uv sync
+          // otherwise keeps the previous project installation despite a new hash.
+          ...(reuse && process.env.UV_FIND_LINKS
+            ? [
+                '--reinstall-package',
+                'supaflow-connector-testkit',
+                '--reinstall-package',
+                'supaflow-connector-toolchain',
+              ]
+            : []),
           '--preview-features',
           'pylock',
           ...common.filter((value) => value !== '--offline'),

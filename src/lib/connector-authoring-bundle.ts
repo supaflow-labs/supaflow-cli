@@ -15,7 +15,12 @@ export interface ConnectorAuthoringBundle extends ConnectorToolchainBundle {
   requiredHostProtocol: number;
   agentExecutionPython: string;
   agentTargets: readonly ConnectorAgentTarget[];
-  templateVersions: { 'custom-source': 1; 'api-source': 1; 'sql-source': 1 };
+  templateVersions: {
+    'custom-source': 1;
+    'custom-destination': 1;
+    'api-source': 1;
+    'sql-source': 1;
+  };
 }
 
 /** Read CLI-owned assets only. Python remains the target/range semantic validator. */
@@ -45,7 +50,7 @@ export async function readConnectorAuthoringBundle(directory: string): Promise<{
       bundle.templateVersions === null ||
       typeof bundle.templateVersions !== 'object' ||
       Object.keys(bundle.templateVersions).sort().join(',') !==
-        'api-source,custom-source,sql-source' ||
+        'api-source,custom-destination,custom-source,sql-source' ||
       Object.values(bundle.templateVersions).some((version) => version !== 1)
     )
       throw new Error();

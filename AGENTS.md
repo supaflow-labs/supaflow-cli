@@ -23,6 +23,11 @@
 - Preserve `ignore-scripts` supply-chain protection. Review dependency and lockfile changes, run `npm audit`, and do not apply an automatic audit fix without reviewing the resulting upgrades.
 - Local API commands must set `SUPAFLOW_APP_URL=http://localhost:3000` in the same invocation. Check `supaflow auth status` before attempting login, and do not display or copy API keys.
 
+### Connector authoring
+
+- Keep template choices, focused suites and result handling aligned across CLI commands, the local stdio MCP tools and their tests. Preserve the distinction between missing fixture coverage, inapplicable capabilities and a passing test. See [local connector checks](README.md#local-connector-checks).
+- Verify the installed toolchain and testkit with `connectors doctor`. CLI help alone cannot establish Python suite support. For unpublished wheels follow the [local authoring preview](RELEASING.md#local-authoring-preview). Keep preview assets out of the published bundle and verify the packed CLI against reviewed pins separately.
+
 ### Testing dbt through the CLI and stdio MCP
 
 - For a focused offline check, run `npm test -- tests/dbt-contract.test.ts tests/mcp-stdio.test.ts tests/mcp-tools.test.ts`. The contract test reads the sibling `supaflow-ai-plugins/contracts/hosted-tools.json`. In a standalone checkout, set `SUPAFLOW_HOSTED_TOOLS_CONTRACT` to that file to exercise the parity assertion.

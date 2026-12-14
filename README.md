@@ -13,7 +13,7 @@ assistants to [Supaflow](https://www.supa-flow.io) from one CLI.
 |-------|----------|-------------|
 | `auth` | login, logout, status | Authenticate with browser OAuth or API key |
 | `workspaces` | list, select | Choose active workspace |
-| `connectors` | list, init, lock, check, test, doctor, manifest generate/check, build | Browse connectors and build custom Python source connectors |
+| `connectors` | list, init, lock, check, test, doctor, manifest generate/check, build | Browse connectors and build Python sources or structured destinations |
 | `connectors group` | register | Reserve your organization connector group |
 | `connectors dev` | register, status, deploy | Register built artifacts and deploy to a local Docker agent |
 | `datasources` | list, get, init, create, catalog, test, edit, delete, disable, enable, refresh | Full datasource lifecycle |
@@ -200,6 +200,73 @@ The group passed to local `init` does not reserve anything in your organization.
 
 Other templates are `api-source` for a dlt-backed API source and `sql-source`
 for a SQLAlchemy-backed table source. They use the same check/test/build flow.
+
+For the structured destination preview, use CLI 0.12.0 or later and start in a separate directory.
+Check that `supaflow connectors init --help` lists `custom-destination`.
+Use the [local preview instructions](RELEASING.md#local-authoring-preview)
+to test unpublished authoring wheels.
+
+```bash
+supaflow connectors init ./orders --template custom-destination --name ORDERS --group com.example
+supaflow connectors check --project ./orders
+supaflow connectors test --project ./orders
+supaflow connectors build --project ./orders
+```
+
+The local MCP tool `connectors_init` accepts the same template. The generated
+`DestinationHarness` maps names, stages compressed CSV, loads rows and checks
+additive schema changes. The example writes JSON lines in temporary job storage.
+Replace the writer and empty discovery result before deployment. Declare the
+actual capabilities in `ConnectorDefinition`, regenerate the manifest, and test
+the installed wheel against the target. Managed credentials belong to the agent.
+
+### Local connector checks
+
+With toolchain and testkit 0.1.1, `supaflow connector test --offline` checks
+the project and its locks, builds and installs the wheel in a temporary directory,
+runs SDK fixture checks there, then runs project pytest from source.
+The installed package uses the checked authoring environment for dependencies.
+A clean runtime-only install and a real agent job remain separate checks.
+CLI 0.12.0 pins toolchain and testkit 0.1.1. The older 0.1.0 bundle runs
+project pytest only. Check for `--suite`
+in `supaflow connectors test --help` and verify the Python packages with
+`supaflow connectors doctor --project ./orders` using your project path. See [local preview instructions](RELEASING.md#local-authoring-preview)
+when developing against unpublished wheels.
+
+Use `--suite metadata`, `--suite projection`, `--suite incremental`,
+`--suite destination` or `--suite schema-evolution` to iterate on one
+contract from source. Use `--suite wheel` to build, import, instantiate and
+exercise the available fixtures against the installed wheel. A focused run
+does not run project pytest. Local MCP accepts the same names in
+`connectors_test.suite`. The CLI's `--json` output includes `checks` on
+success and `error.checks` for failed test runs.
+
+Each row reports what ran. A full run fails for a failed check or no passing
+pytest bodies. Review skipped counts and any `untested` rows before E2E.
+A focused run also fails when its requested suite is untested or inapplicable.
+Use `--live` without a suite to opt into pytest tests marked `live`.
+Offline mode controls dependency access. Project code, plugins and fixture
+hooks still execute locally. Use disposable data and mock external access.
+
+Define local hooks in `tests/connector_fixture.py`. The CLI only runs
+automatic connector operations when the corresponding hook is present.
+
+- `local_source(work_dir)` is a context manager yielding a test configuration.
+  `CONNECTOR_FIXTURE.sample_records_by_resource` supplies expected rows by
+  resource in order. Include a sampled field that is neither a key nor a cursor for a subset read.
+  `QUERY_CASES` maps resource names to lists of `(ReadRequest options, rows)`
+  pairs for filters, offsets or limits. `STAGED_ROWS` maps names to expected
+  CSV strings and nulls, useful for checking binary, temporal and decimal values.
+- `INCREMENTAL_CASES` maps each incremental resource to ordered
+  `(SyncStateRequest, expected_rows, SyncStateResponse)` triples. Include at
+  least the initial and resumed windows with the prior checkpoint. Supply
+  examples at both boundaries and an empty follow-up.
+- `local_destination(work_dir)` yields `(config, readback)`. The callable
+  `readback(target)` returns dictionaries keyed by mapped names from an
+  isolated target. Set `RESET_TARGET` and, for evolution, `TYPE_CHANGE` to
+  `"accept"` or `"reject"` to test a forced overwrite and a STRING to LONG
+  change. The testkit exercises advertised modes and checks actual contents
+  after repeated writes, rejections, additions and reselected columns.
 
 | Command | Purpose |
 |---------|---------|

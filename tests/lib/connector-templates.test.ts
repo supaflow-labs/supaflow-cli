@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import {
   renderCustomSourceTemplate,
+  renderCustomDestinationTemplate,
   renderApiSourceTemplate,
   renderSqlSourceTemplate,
   type CustomSourceTemplateInput,
@@ -60,6 +61,20 @@ print(json.dumps({'project': project, 'displayName': ast.literal_eval(definition
   );
 }
 
+describe('custom destination template data', () => {
+  it('uses the SDK without source adapters or private host imports', () => {
+    const template = renderCustomDestinationTemplate(input);
+    const { project, connectorName } = inspect(template);
+    expect(connectorName).toBe(input.connectorName);
+    expect(project.tool.supaflow.connector.template).toBe('custom-destination');
+    expect(project.project.dependencies).toEqual([`supaflow-python-sdk==${input.sdkVersion}`]);
+    const code = template.files['src/supaflow_connector_acme_records/connector.py'];
+    expect(code).toContain('kind="destination"');
+    expect(code).not.toContain('SUPAFLOW_LAKE');
+    expect(template.files['tests/destination_harness.py']).toContain('DestinationHarness');
+  });
+});
+
 describe('custom source template data', () => {
   it('renders conventional src metadata and valid Python without writing a project', () => {
     const template = renderCustomSourceTemplate(input);
@@ -82,7 +97,7 @@ describe('custom source template data', () => {
       group_id: input.groupId,
     });
     expect(project['dependency-groups'].dev).toContain(
-      `supaflow-connector-testkit==${input.testkitVersion}`,
+      `supaflow-connector-testkit~=${input.testkitVersion}`,
     );
     expect(Object.keys(template.files)).toHaveLength(9);
     expect(Object.keys(template.files)).not.toContain('runtime.lock');
@@ -146,7 +161,10 @@ describe('API source template data', () => {
       name: 'records',
       mode: 'full_refresh',
       primary_key: 'id',
-      static_fields: [['id', 'text']],
+      static_fields: [
+        ['id', 'text'],
+        ['note', 'text'],
+      ],
       schema_strategy: 'static_only',
     });
     expect(Object.keys(template.files)).toHaveLength(9);

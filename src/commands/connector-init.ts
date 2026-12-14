@@ -9,6 +9,7 @@ import {
 } from '../lib/connector-init.js';
 import {
   renderCustomSourceTemplate,
+  renderCustomDestinationTemplate,
   renderApiSourceTemplate,
   renderSqlSourceTemplate,
 } from '../lib/connector-templates.js';
@@ -35,7 +36,7 @@ export function registerConnectorInitCommand(
     .allowExcessArguments(false)
     .addOption(
       new Option('--template <type>', 'Connector template')
-        .choices(['custom-source', 'api-source', 'sql-source'])
+        .choices(['custom-source', 'custom-destination', 'api-source', 'sql-source'])
         .default('api-source'),
     )
     .requiredOption('--name <NAME>', 'Canonical connector name, such as ACME')
@@ -94,30 +95,32 @@ export function registerConnectorInitCommand(
           testkitVersion: selected.testkitVersion,
         };
         const template =
-          options.template === 'custom-source'
-            ? renderCustomSourceTemplate(metadata)
-            : (() => {
-                if (selected.runtimeVersion === null)
-                  throw new ToolchainTransportError(
-                    'UNAVAILABLE',
-                    'Prepare a connector runtime for this template',
-                  );
-                return options.template === 'sql-source'
-                  ? renderSqlSourceTemplate({
-                      ...metadata,
-                      runtimeVersion: selected.runtimeVersion,
-                    })
-                  : renderApiSourceTemplate({
-                      ...metadata,
-                      runtimeVersion: selected.runtimeVersion,
-                    });
-              })();
+          options.template === 'custom-destination'
+            ? renderCustomDestinationTemplate(metadata)
+            : options.template === 'custom-source'
+              ? renderCustomSourceTemplate(metadata)
+              : (() => {
+                  if (selected.runtimeVersion === null)
+                    throw new ToolchainTransportError(
+                      'UNAVAILABLE',
+                      'Prepare a connector runtime for this template',
+                    );
+                  return options.template === 'sql-source'
+                    ? renderSqlSourceTemplate({
+                        ...metadata,
+                        runtimeVersion: selected.runtimeVersion,
+                      })
+                    : renderApiSourceTemplate({
+                        ...metadata,
+                        runtimeVersion: selected.runtimeVersion,
+                      });
+                })();
         await initializeLockedConnectorProject(
           projectDir,
           template,
           {
             ...selected,
-            runtimeVersion: options.template === 'custom-source' ? null : selected.runtimeVersion,
+            runtimeVersion: options.template.startsWith('custom-') ? null : selected.runtimeVersion,
             offline: options.offline === true,
           },
           { signal: controller.signal, timeoutMs: transport.timeoutMs },

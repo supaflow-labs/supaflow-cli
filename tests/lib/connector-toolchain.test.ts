@@ -108,6 +108,8 @@ request = json.load(sys.stdin)
 scenario = json.loads((root / 'scenario.json').read_text())
 details = {'request': request, 'isolated': sys.flags.isolated, 'pid': os.getpid(),
            'uvOffline': os.environ.get('UV_OFFLINE')}
+if request.get('operation') == 'artifact.build':
+    details['epoch'] = os.environ.get('SOURCE_DATE_EPOCH')
 if scenario.get('descendant'):
     descendant = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(10)'])
     details['descendantPid'] = descendant.pid
@@ -194,6 +196,46 @@ describe('connector toolchain subprocess', () => {
       expect(await runConnectorToolchain(python, info)).toEqual(failure);
     },
   );
+
+  it('requires an exercised focused suite and validates failure details', async () => {
+    const request: ToolchainRequest = {
+      protocolVersion: 1,
+      operation: 'test',
+      projectDir: '/fixture',
+      options: {
+        uvExecutable: '/fixture/uv',
+        nodeExecutable: process.execPath,
+        offline: true,
+        suite: 'projection',
+      },
+    };
+    const row = { suite: 'projection', status: 'passed', detail: 'Subset read' };
+    const response = { protocolVersion: 1, ok: true, result: { tested: true, checks: [row] } };
+    configure(JSON.stringify(response) + '\n');
+    expect(await runConnectorToolchain(python, request)).toEqual(response);
+    for (const checks of [
+      undefined,
+      [row, row],
+      [{ ...row, status: 'untested' }],
+      [{ ...row, suite: 'wheel' }],
+    ]) {
+      configure(JSON.stringify({ ...response, result: { tested: true, checks } }) + '\n');
+      await expect(runConnectorToolchain(python, request)).rejects.toMatchObject({
+        code: 'INVALID_RESPONSE',
+      });
+    }
+    const failure = {
+      protocolVersion: 1,
+      ok: false,
+      error: {
+        code: 'TESTS_FAILED',
+        message: 'Missing sample',
+        checks: [{ ...row, status: 'untested' }],
+      },
+    };
+    configure(JSON.stringify(failure) + '\n', 1);
+    expect(await runConnectorToolchain(python, request)).toEqual(failure);
+  });
 
   it.each([undefined, false, true])('forwards explicit live test selection %s', async (live) => {
     const request: ToolchainRequest = {
@@ -314,7 +356,9 @@ describe('connector toolchain subprocess', () => {
         const built = { protocolVersion: 1, ok: true, result: { artifactDir } };
         configure(JSON.stringify(built) + '\n');
         expect(await runConnectorToolchain(python, request)).toEqual(built);
-        expect(JSON.parse(readFileSync(captured, 'utf8')).request).toEqual(request);
+        const details = JSON.parse(readFileSync(captured, 'utf8'));
+        expect(details.request).toEqual(request);
+        expect(details.epoch).toBe(process.env.SOURCE_DATE_EPOCH ?? '315532800');
       }
       const failed = {
         protocolVersion: 1,

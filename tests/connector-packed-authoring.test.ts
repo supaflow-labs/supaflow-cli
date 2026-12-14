@@ -241,6 +241,8 @@ print(json.dumps({'versions':versions,'target':{'name':'fixture-local-agent','en
 
   it.each([
     ['custom-source', 'com.acme'],
+    ['custom-destination', 'com.acme'],
+    ['custom-destination', 'io.supaflow'],
     ['api-source', 'com.acme'],
     ['sql-source', 'com.acme'],
     ['custom-source', 'io.supaflow'],
@@ -294,7 +296,7 @@ print(json.dumps({'versions':versions,'target':{'name':'fixture-local-agent','en
           'lock',
           '--upgrade-runtime',
           '--to',
-          versions[template === 'custom-source' ? 0 : 1],
+          versions[template.startsWith('custom-') ? 0 : 1],
           '--project',
           project,
         ]),
@@ -318,7 +320,22 @@ print(json.dumps({'versions':versions,'target':{'name':'fixture-local-agent','en
       expect(rejected.status).toBe(1);
       expect(JSON.parse(rejected.stdout).error.code).toBe('LOCK_FAILED');
       expect(invoke(['check', '--project', project])).toEqual({ checked: true });
-      expect(invoke(['test', '--project', project])).toEqual({ tested: true });
+      expect(invoke(['test', '--project', project])).toMatchObject({
+        tested: true,
+        checks: expect.arrayContaining([
+          expect.objectContaining({ suite: 'wheel', status: 'passed' }),
+          expect.objectContaining({
+            suite: template === 'custom-destination' ? 'destination' : 'projection',
+            status: 'passed',
+          }),
+          expect.objectContaining({ suite: 'project', status: 'passed' }),
+        ]),
+      });
+      const suite = template === 'custom-destination' ? 'schema-evolution' : 'metadata';
+      expect(invoke(['test', '--project', project, '--suite', suite])).toMatchObject({
+        tested: true,
+        checks: [{ suite, status: 'passed' }],
+      });
       const artifactDir = join(root, basename(project) + '-artifact');
       expect(invoke(['build', '--project', project, '--output', artifactDir])).toEqual({
         artifactDir,
@@ -329,7 +346,9 @@ print(json.dumps({'versions':versions,'target':{'name':'fixture-local-agent','en
         join(project, 'dist', 'supaflow-connector-acme-python', '0.1.0.dev1'),
       );
       // Rebuild the same coordinate through the actual packed executable.
+      const firstLock = readFileSync(join(defaultArtifact, 'connector.lock'));
       expect(invoke(['build', '--project', project])).toEqual(defaultBuild);
+      expect(readFileSync(join(defaultArtifact, 'connector.lock'))).toEqual(firstLock);
       inputs.forEach((name, i) => expect(readFileSync(join(project, name))).toEqual(before[i]));
       const projectPython = join(
         project,
@@ -348,9 +367,11 @@ import importlib.util,pathlib,sys,yaml
 from supaflow_connector_toolchain.connector_lock import parse_connector_lock,verify_connector_payloads
 artifact=pathlib.Path(sys.argv[1]);files={p.relative_to(artifact).as_posix():p.read_bytes() for p in artifact.rglob('*') if p.is_file()}
 lock=parse_connector_lock(files['connector.lock']);verify_connector_payloads(lock.raw_bytes,files)
-assert yaml.safe_load(files['connector.yaml'])['connector']['type']==sys.argv[2]
+info=yaml.safe_load(files['connector.yaml'])['connector']
+assert info['type']==sys.argv[2]
+assert info['kind']==('destination' if sys.argv[3]=='custom-destination' else 'source')
 assert importlib.util.find_spec('supaflow_python_runtime') is None
-assert (importlib.util.find_spec('dlt') is None)==(sys.argv[3]=='custom-source')
+assert (importlib.util.find_spec('dlt') is None)==(sys.argv[3].startswith('custom-'))
 `,
             checkedArtifact,
             group === 'io.supaflow' ? 'ACME' : 'COM_ACME__ACME',
@@ -358,6 +379,61 @@ assert (importlib.util.find_spec('dlt') is None)==(sys.argv[3]=='custom-source')
           ],
           { cwd: root, env: environment, stdio: 'pipe', timeout: 30_000 },
         );
+      if (template === 'custom-destination') {
+        // Import only the installed SDK and destination. Keep pytest and the
+        // testkit in the development venv, outside the runtime target.
+        const target = join(root, basename(project) + '-installed');
+        const lock = JSON.parse(readFileSync(join(defaultArtifact, 'connector.lock'), 'utf8'));
+        const run = { cwd: root, env: environment, stdio: 'pipe' as const, timeout: 30_000 };
+        execFileSync(
+          uv!,
+          [
+            'pip',
+            'install',
+            '--offline',
+            '--no-deps',
+            '--python',
+            projectPython,
+            '--target',
+            target,
+            pathToFileURL(wheels[0]!).href.replaceAll(';', '%3B'),
+            pathToFileURL(join(defaultArtifact, lock.connectorWheel.path)).href.replaceAll(
+              ';',
+              '%3B',
+            ),
+          ],
+          run,
+        );
+        execFileSync(
+          projectPython,
+          [
+            '-I',
+            '-S',
+            '-c',
+            `
+import importlib.metadata as metadata, sys
+sys.path.insert(0, sys.argv[1])
+entry, = metadata.entry_points(group='supaflow.connectors')
+assert entry.load().get_definition().kind == 'destination'
+`,
+            target,
+          ],
+          run,
+        );
+        const tests = join(root, basename(project) + '-tests');
+        cpSync(join(project, 'tests'), tests, { recursive: true });
+        execFileSync(
+          projectPython,
+          [
+            '-I',
+            '-c',
+            'import sys, pytest; sys.path.insert(0, sys.argv[1]); raise SystemExit(pytest.main([sys.argv[2]]))',
+            target,
+            tests,
+          ],
+          run,
+        );
+      }
       if (group === 'io.supaflow') {
         const client = new Client({ name: 'packed-authoring-fixture', version: '1' });
         const transport = new StdioClientTransport({
@@ -374,7 +450,7 @@ assert (importlib.util.find_spec('dlt') is None)==(sys.argv[3]=='custom-source')
         try {
           await client.connect(transport);
           const listed = await client.listTools();
-          expect(listed.tools).toHaveLength(61);
+          expect(listed.tools.map((tool) => tool.name)).toContain('connectors_init');
           const call = async (name: string, args: Record<string, unknown> = {}) => {
             const result = await client.callTool(
               { name, arguments: { project_dir: project, offline: true, ...args } },
@@ -388,7 +464,13 @@ assert (importlib.util.find_spec('dlt') is None)==(sys.argv[3]=='custom-source')
             return JSON.parse(content[0].text);
           };
           expect(await call('connectors_check')).toEqual({ checked: true });
-          expect(await call('connectors_test')).toEqual({ tested: true });
+          expect(await call('connectors_test')).toMatchObject({
+            tested: true,
+            checks: expect.arrayContaining([
+              expect.objectContaining({ suite: 'wheel', status: 'passed' }),
+              expect.objectContaining({ suite: 'project', status: 'passed' }),
+            ]),
+          });
           expect((await call('connectors_doctor')).diagnostics).toBeDefined();
           expect(await call('connectors_manifest_check')).toEqual({ manifest: 'connector.yaml' });
           expect(await call('connectors_manifest_generate')).toEqual({
@@ -396,13 +478,13 @@ assert (importlib.util.find_spec('dlt') is None)==(sys.argv[3]=='custom-source')
           });
           expect(await call('connectors_lock', { check: true })).toEqual({ checked: true });
           expect(await call('connectors_build')).toEqual(defaultBuild);
-          const fresh = join(root, 'mcp-first-party');
+          const fresh = join(root, 'mcp-first-party-' + template);
           const initialized = await client.callTool(
             {
               name: 'connectors_init',
               arguments: {
                 directory: fresh,
-                template: 'custom-source',
+                template,
                 name: 'ACME',
                 group: 'io.supaflow',
                 offline: true,

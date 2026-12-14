@@ -4,6 +4,21 @@ import { TextDecoder } from 'node:util';
 import { runPythonProcess, ToolchainTransportError } from './connector-python-process.js';
 export { ToolchainTransportError } from './connector-python-process.js';
 
+export const CONTRACT_SUITES = [
+  'metadata',
+  'projection',
+  'incremental',
+  'destination',
+  'schema-evolution',
+  'wheel',
+] as const;
+export type ContractSuite = (typeof CONTRACT_SUITES)[number];
+export interface ContractCheck {
+  suite: ContractSuite | 'project';
+  status: 'passed' | 'failed' | 'skipped' | 'untested' | 'not_applicable';
+  detail: string;
+}
+
 /** Caller-owned facts from the checked bundle's advertised agent inventory. */
 export interface ConnectorAgentTarget {
   name: string;
@@ -93,6 +108,7 @@ export type ToolchainRequest =
         nodeExecutable: string;
         offline: boolean;
         live?: boolean;
+        suite?: ContractSuite;
       };
     }
   | {
@@ -180,7 +196,7 @@ export type ToolchainResponse =
       result:
         | { operations: string[] }
         | { checked: true }
-        | { tested: true }
+        | { tested: true; checks?: ContractCheck[] }
         | { artifactDir: string }
         | { dependencyDir: string }
         | { requirementsDir: string }
@@ -189,7 +205,11 @@ export type ToolchainResponse =
         | { runtime: RuntimeSelection; runtimeSha256: string }
         | { manifest: 'connector.yaml' };
     }
-  | { protocolVersion: 1; ok: false; error: { code: string; message: string } };
+  | {
+      protocolVersion: 1;
+      ok: false;
+      error: { code: string; message: string; checks?: ContractCheck[] };
+    };
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -392,6 +412,25 @@ function diagnosticReport(value: unknown): boolean {
   );
 }
 
+function validChecks(rows: unknown): rows is ContractCheck[] {
+  return (
+    Array.isArray(rows) &&
+    rows.length > 0 &&
+    rows.length <= CONTRACT_SUITES.length + 1 &&
+    rows.every(
+      (row) =>
+        record(row) &&
+        keys(row, ['suite', 'status', 'detail']) &&
+        typeof row.suite === 'string' &&
+        [...CONTRACT_SUITES, 'project'].includes(row.suite) &&
+        typeof row.status === 'string' &&
+        ['passed', 'failed', 'skipped', 'untested', 'not_applicable'].includes(row.status) &&
+        nonEmptyString(row.detail),
+    ) &&
+    new Set(rows.map((row) => row.suite)).size === rows.length
+  );
+}
+
 function response(
   raw: Buffer,
   status: number | null,
@@ -418,7 +457,18 @@ function response(
           : request.operation === 'check' || request.operation === 'dependencies.check'
             ? keys(result, ['checked']) && result.checked === true
             : request.operation === 'test'
-              ? keys(result, ['tested']) && result.tested === true
+              ? result.tested === true &&
+                ((!request.options.suite && keys(result, ['tested'])) ||
+                  (keys(result, ['tested', 'checks']) &&
+                    validChecks(result.checks) &&
+                    !result.checks.some((row) => row.status === 'failed') &&
+                    (request.options.suite
+                      ? result.checks.length === 1 &&
+                        result.checks[0].suite === request.options.suite &&
+                        result.checks[0].status === 'passed'
+                      : result.checks.some(
+                          (row) => row.suite === 'project' && row.status === 'passed',
+                        ))))
               : request.operation === 'artifact.build'
                 ? stagingDirectory(
                     result,
@@ -448,7 +498,11 @@ function response(
       (status === 1 || status === 130) &&
       keys(value, ['protocolVersion', 'ok', 'error']) &&
       record(value.error) &&
-      keys(value.error, ['code', 'message']) &&
+      (keys(value.error, ['code', 'message']) ||
+        (request.operation === 'test' &&
+          value.error.code === 'TESTS_FAILED' &&
+          keys(value.error, ['code', 'message', 'checks']) &&
+          validChecks(value.error.checks))) &&
       typeof value.error.code === 'string' &&
       value.error.code.length > 0 &&
       typeof value.error.message === 'string' &&
@@ -487,6 +541,16 @@ export function runConnectorToolchain(
       ),
     );
   }
+  // Match the first-party build epoch. Otherwise wheel ZIP timestamps change
+  // the connector lock on every rebuild of identical sources.
+  const env = { ...process.env };
+  if (request.operation === 'artifact.build') env.SOURCE_DATE_EPOCH ??= '315532800';
+  if (options.offline) {
+    for (const name of Object.keys(env)) {
+      if (name.toUpperCase() === 'UV_OFFLINE') delete env[name];
+    }
+    env.UV_OFFLINE = 'true';
+  }
   return runPythonProcess(
     pythonExecutable,
     ['-I', '-m', 'supaflow_connector_toolchain'],
@@ -495,16 +559,7 @@ export function runConnectorToolchain(
     {
       signal: options.signal,
       timeoutMs: options.timeoutMs,
-      ...(options.offline === true
-        ? {
-            env: {
-              ...Object.fromEntries(
-                Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'UV_OFFLINE'),
-              ),
-              UV_OFFLINE: 'true',
-            },
-          }
-        : {}),
+      env,
     },
   );
 }

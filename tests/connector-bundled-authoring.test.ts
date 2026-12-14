@@ -52,6 +52,7 @@ const bundle = {
   agentExecutionPython: '>=3.14,<3.15',
   templateVersions: {
     'custom-source': 1 as const,
+    'custom-destination': 1 as const,
     'api-source': 1 as const,
     'sql-source': 1 as const,
   },
@@ -113,7 +114,7 @@ it('does not read or provision anything during registration', () => {
   expect(bootstrapConnectorToolchain).not.toHaveBeenCalled();
 });
 
-it.each(['custom-source', 'api-source', 'sql-source'])(
+it.each(['custom-source', 'custom-destination', 'api-source', 'sql-source'])(
   'initializes %s with checked bundle selection and project preparation',
   async (template) => {
     await parse([
@@ -143,7 +144,7 @@ it.each(['custom-source', 'api-source', 'sql-source'])(
       ...tools,
       toolchainVersion: bundle.toolchainVersion,
       sdkVersion: bundle.sdkVersion,
-      runtimeVersion: template === 'custom-source' ? null : bundle.runtimeVersion,
+      runtimeVersion: template.startsWith('custom-') ? null : bundle.runtimeVersion,
       testkitVersion: bundle.testkitVersion,
       projectRequiresPython: bundle.projectRequiresPython,
       requiredHostProtocol: bundle.requiredHostProtocol,

@@ -644,10 +644,10 @@ sqlglot==30.35.0 \
     --hash=sha256:cca0d94bd12026184b0ba9f0f9c78a34a932d730a598de7893de448debb0149d
 supaflow-connector-runtime==0.1.0 \
     --hash=sha256:dc2bb345af47851a941a92b336bfc8f8db5bd7da67a423927bbf5c6c4e466d24
-supaflow-connector-testkit==0.1.0 \
-    --hash=sha256:a3fe570961e2a73683327d7eb731db2be8a6dac57e6a4f7de280a5e9c91c4904
-supaflow-connector-toolchain==0.1.0 \
-    --hash=sha256:21b93786a44e194f38aa1201f01b635ca17e03437f0fe9a49971dea87647c957
+supaflow-connector-testkit==0.1.1 \
+    --hash=sha256:6ce20333af9c75bdea1b22b2367cc929189cd15f5148ce059d83911c6f417b7b
+supaflow-connector-toolchain==0.1.1 \
+    --hash=sha256:6a653718b6f352b6ada18a6548ed29d4ba594dfc736561d8b2c718af4f752f60
 supaflow-python-sdk==1.0.74.post1 \
     --hash=sha256:79e32b19db3cc9f2ff39173d22f9429b4e99696b4ca1b8ef569f64a53f532d53
 tenacity==9.2.1 \

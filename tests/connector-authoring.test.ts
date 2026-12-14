@@ -300,6 +300,29 @@ describe('unauthenticated authoring adapters', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('forwards focused suites and preserves structured incomplete coverage on failure', async () => {
+    const error = {
+      code: 'TESTS_FAILED',
+      message: 'Missing fixture',
+      checks: [{ suite: 'projection', status: 'untested', detail: 'Missing fixture' }],
+    } as const;
+    vi.mocked(runConnectorToolchain).mockResolvedValue({
+      protocolVersion: 1,
+      ok: false,
+      error: { ...error, checks: [...error.checks] },
+    });
+    await parse(['--json', 'connectors', 'test', '--suite', 'projection', '--offline']);
+    expect(runConnectorToolchain).toHaveBeenCalledWith(
+      tools.pythonExecutable,
+      expect.objectContaining({
+        options: expect.objectContaining({ suite: 'projection', offline: true }),
+      }),
+      expect.anything(),
+    );
+    expect(jsonOutput()).toEqual({ error });
+    expect(process.exitCode).toBe(1);
+  });
+
   it('defaults to cwd, keeps live tests off and prints a concise human result', async () => {
     vi.mocked(runConnectorToolchain).mockResolvedValue({
       protocolVersion: 1,
@@ -316,7 +339,9 @@ describe('unauthenticated authoring adapters', () => {
       }),
       expect.anything(),
     );
-    expect(logs).toHaveBeenCalledExactlyOnceWith('Connector tests passed.');
+    expect(logs).toHaveBeenCalledExactlyOnceWith(
+      'Project pytest completed. This toolchain does not report SDK contract coverage.',
+    );
   });
 
   it.each([

@@ -82,7 +82,7 @@ describe('connector init adapter', () => {
     });
     expect(help).toMatch(/^\s+init\b/m);
   });
-  it.each(['custom-source', 'api-source', 'sql-source'])(
+  it.each(['custom-source', 'custom-destination', 'api-source', 'sql-source'])(
     'uses native staged %s initialization',
     async (template) => {
       await parse(['--template', template, '--offline', '--display-name', 'Acme Source']);
@@ -95,7 +95,7 @@ describe('connector init adapter', () => {
         expect.objectContaining({ templateId: template, templateVersion: 1 }),
         {
           ...tools,
-          runtimeVersion: template === 'custom-source' ? null : tools.runtimeVersion,
+          runtimeVersion: template.startsWith('custom-') ? null : tools.runtimeVersion,
           offline: true,
         },
         { signal: bootstrap.mock.calls[0][1].signal, timeoutMs: 15_000 },

@@ -11,7 +11,7 @@ git switch -c release/0.9.0
 npm version 0.9.0 --no-git-tag-version --ignore-scripts
 ```
 
-Update `src/version.ts` to the same version. Verify `package.json`, both root version entries in `package-lock.json`, and `src/version.ts` match. Review the dependency audit, run `npm run lint`, `npm test`, `node --test tests/publish-script.node.mjs`, and `npm pack --dry-run`. Inspect the package contents.
+Update `src/version.ts` and `cliVersion` in `assets/connectors/toolchain.json` to the same version. Verify `package.json`, both root version entries in `package-lock.json`, and `src/version.ts` match. Review the dependency audit, run `npm run lint`, `npm test`, `node --test tests/publish-script.node.mjs`, and `npm pack --dry-run`. Inspect the package contents.
 
 Present the exact diff, commit and push the task branch only when authorized, and open a PR to `main` recording the approved version, requirements, tests and publication boundaries. Require successful `PR checks`, completed current-head `Codex review / main`, and resolved conversations. Merge with a merge commit only when authorized. Never bypass the branch rule or direct-push a version bump.
 
@@ -49,6 +49,29 @@ For legacy partial releases made by the old direct-push script, preserve the rel
 ## 4. Verify completion
 
 Verify the exact npm version and default dist-tag, the remote release tag pointing to the checked commit, and the clean local checkout. Main may advance through other reviewed PRs after publication; the tag remains bound to the release commit. Record PR, commit, package version and tag evidence without credentials. No automated npm publication is configured by the PR-check workflow.
+
+## Local authoring preview
+
+To test unpublished toolchain and testkit changes, use a trusted platform
+checkout with the Python build dependencies and icon sanitizer tools installed.
+From the shared workspace root, use a fresh directory for the two wheels.
+
+```bash
+cd supaflow-platform/python
+.venv/bin/python -m build --wheel --no-isolation --outdir dist/connector-preview supaflow_python_testkit
+.venv/bin/python scripts/build-toolchain-wheel.py --output-dir dist/connector-preview
+cd ../../supaflow-cli
+npm run build
+node scripts/connector-preview.mjs ../supaflow-platform/python/dist/connector-preview connector test --project /path/to/project --offline
+```
+
+The launcher copies the built CLI to the local dependency cache, substitutes
+the two version and hash pins there, and supplies the wheel directory to uv.
+Other pins and the checked-in release bundle remain unchanged. Older projects
+with an exact `supaflow-connector-testkit==0.1.0` dev requirement must allow
+the new patch version, for example with `~=0.1.0`. Check the returned wheel
+and project rows. Use the public producer below to select the reviewed published
+wheels before shipping the CLI. Do not publish the preview.
 
 ## Prepare the connector authoring bundle
 

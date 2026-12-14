@@ -106,6 +106,25 @@ describe('offline environment staging', () => {
     ).toEqual([]);
   });
 
+  it('refreshes locally rebuilt toolchain and testkit wheels on a reused environment', async () => {
+    await existingProject();
+    vi.stubEnv('UV_FIND_LINKS', join(root, 'preview'));
+    await prepareLockedProjectEnvironment(output, Buffer.from('checked native lock'), tools, {
+      offline: true,
+      reuseExisting: true,
+    });
+    const sync = vi.mocked(runPythonProcess).mock.calls[1][1];
+    expect(sync).toEqual(
+      expect.arrayContaining([
+        '--reinstall-package',
+        'supaflow-connector-testkit',
+        'supaflow-connector-toolchain',
+        '--require-hashes',
+        '--no-index',
+      ]),
+    );
+  });
+
   it.each(['system-site', 'foreign-prefix', 'base-python'])(
     'rejects a %s existing target before uv can modify it',
     async (kind) => {
