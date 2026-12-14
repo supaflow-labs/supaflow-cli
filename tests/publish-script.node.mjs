@@ -26,11 +26,25 @@ printf '%s\\n' "$*" >> "$TEST_ROOT/npm-calls"
 case "$1" in
   whoami) echo supa-flow ;;
   view)
-    if [[ -f "$TEST_ROOT/published" || "$REGISTRY_STATE" == existing ]]; then echo '"1.2.3"'; exit 0; fi
+    if [[ -f "$TEST_ROOT/published" ]]; then
+      case "$REGISTRY_STATE" in
+        delayed) if [[ ! -f "$TEST_ROOT/waited" ]]; then echo '{"error":{"code":"E404"}}'; exit 1; fi ;;
+        timeout) echo '{"error":{"code":"E404"}}'; exit 1 ;;
+        unauthorized) echo '{"error":{"code":"E401"}}'; exit 1 ;;
+        wrong) echo '"1.2.2"'; exit 0 ;;
+        malformed) echo 'invalid'; exit 0 ;;
+      esac
+      echo '"1.2.3"'; exit 0
+    fi
+    if [[ "$REGISTRY_STATE" == existing ]]; then echo '"1.2.3"'; exit 0; fi
     if [[ "$REGISTRY_STATE" == network ]]; then echo '{"error":{"code":"ENETUNREACH"}}'; exit 1; fi
     echo '{"error":{"code":"E404"}}'; exit 1 ;;
   publish) if [[ "$PUBLISH_FAIL" == 1 ]]; then exit 1; fi; touch "$TEST_ROOT/published" ;;
 esac
+`, { mode: 0o755 });
+  writeFileSync(join(root, 'bin/sleep'), `#!/usr/bin/env bash
+touch "$TEST_ROOT/waited"
+echo "sleep $1" >> "$TEST_ROOT/npm-calls"
 `, { mode: 0o755 });
   env.PATH = join(root, 'bin') + ':' + process.env.PATH; env.TEST_ROOT = root; env.REGISTRY_STATE = ""; env.PUBLISH_FAIL = "";
   return { root, repo, git, run: (...args) => spawnSync('bash', ['scripts/publish.sh', ...args], { cwd: repo, env, encoding: 'utf8' }), env };
@@ -44,6 +58,29 @@ test('publishes the reviewed version and pushes only its tag, preserving main', 
   assert.equal(f.git('ls-remote', 'origin', 'refs/tags/v1.2.3').split(/\s/)[0], head);
   assert.equal(f.git('status', '--porcelain'), '');
   assert.match(readFileSync(join(f.root, 'npm-calls'), 'utf8'), /publish --access public/);
+});
+test('waits for registry visibility and then tags the reviewed commit after one upload', t => {
+  const f = fixture(t);
+  f.env.REGISTRY_STATE = 'delayed';
+  const r = f.run('1.2.3');
+  assert.equal(r.status, 0, r.stderr);
+  const calls = readFileSync(join(f.root, 'npm-calls'), 'utf8');
+  assert.equal(calls.match(/^publish /gm)?.length, 1);
+  assert.equal(calls.match(/^view .*--prefer-online/gm)?.length, 3);
+  assert.match(calls, /^sleep 30$/m);
+  assert.equal(f.git('ls-remote', 'origin', 'refs/tags/v1.2.3').split(/\s/)[0], f.git('rev-parse', 'HEAD'));
+});
+for (const state of ['timeout', 'unauthorized', 'wrong', 'malformed']) test(`leaves tags untouched after upload on ${state}`, t => {
+  const f = fixture(t);
+  f.env.REGISTRY_STATE = state;
+  const r = f.run('1.2.3');
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /Do not republish/);
+  const calls = readFileSync(join(f.root, 'npm-calls'), 'utf8');
+  assert.equal(calls.match(/^publish /gm)?.length, 1);
+  assert.equal(calls.match(/^sleep /gm)?.length ?? 0, state === 'timeout' ? 40 : 0);
+  assert.equal(f.git('tag', '--list'), '');
+  assert.equal(f.git('ls-remote', 'origin', 'refs/tags/v1.2.3'), '');
 });
 for (const state of ['existing', 'network']) test(`blocks publication when registry state is ${state}`, t => {
   const f = fixture(t); f.env.REGISTRY_STATE = state;
