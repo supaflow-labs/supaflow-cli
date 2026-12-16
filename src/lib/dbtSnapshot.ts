@@ -125,7 +125,7 @@ export function buildDbtTestSnapshot(input: DbtSnapshotInput): Record<string, un
   const properties = row.connector_version_properties;
   if (
     !Array.isArray(properties) ||
-    properties.length === 0 ||
+    (properties.length === 0 && Object.keys(configs).length !== 0) ||
     !properties.every(isConnectorPropertyMetadata)
   ) {
     throw new CliError(

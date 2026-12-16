@@ -28,6 +28,23 @@ function baseRow(overrides: Record<string, unknown> = {}): Record<string, unknow
 }
 
 describe('buildDbtTestSnapshot', () => {
+  it('exports a property-free managed destination only when there is no stored configuration', () => {
+    const row = baseRow({
+      connector_type: 'SUPAFLOW_DATA_LAKE',
+      connector_artifact_id: 'supaflow-connector-data-lake-python',
+      connector_capabilities: ['DBT_DATASOURCE'],
+      connector_version_capabilities_config: { dbt_profile: { adapter_type: 'duckdb' } },
+      connector_version_properties: [],
+      configs: {},
+    });
+    const input = { row, tenantId: 'tenant-789' };
+    expect(buildDbtTestSnapshot(input)).toMatchObject({
+      datasource: { encrypted_configs: {}, connector: { properties: [] } },
+    });
+    row.configs = { password: 'unexpected' };
+    expect(() => buildDbtTestSnapshot(input)).toThrow(/property metadata/);
+  });
+
   it('produces the exact version-1 snapshot shape on the happy path', () => {
     const row = baseRow();
     const input: DbtSnapshotInput = { row, tenantId: 'tenant-789' };
