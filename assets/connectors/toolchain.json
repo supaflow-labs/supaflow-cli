@@ -3,7 +3,7 @@
   "cliVersion": "0.12.0",
   "requiresPython": ">=3.14,<3.15",
   "uvVersion": "0.13.4",
-  "requirementsSha256": "250cfcef12b2de6015fc4ccb90b925e4f4fa428a7d66c811799d1b8a0d68a673",
+  "requirementsSha256": "dc42b060d4ada87a20aae18c1c18853ca7a78839e519057384899bfc61d1e0a1",
   "projectRequiresPython": ">=3.11,<3.15",
   "requiredHostProtocol": 2,
   "agentExecutionPython": ">=3.14,<3.15",
