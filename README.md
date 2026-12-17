@@ -1,7 +1,7 @@
 # @getsupaflow/cli
 
 Manage your data pipelines, build custom Python connectors, and connect AI
-assistants to [Supaflow](https://www.supa-flow.io) from one CLI.
+assistants to [Supaflow Data](https://www.supa-flow.io) from one CLI.
 
 - [Manage pipelines](#pipelines): connect sources and destinations, run syncs, and inspect jobs.
 - [Build a Python connector](#build-a-python-connector): create, test, and package your own source integration.
@@ -51,11 +51,12 @@ supaflow --version
 
 ### Enable access in Supaflow first
 
-Access is off by default. An organization administrator or personal-account owner must select the intended account at [Settings > API Keys](https://app.supa-flow.io/settings/api-keys), open **Permissions**, and check **Enable API access**. Administrator status alone does not bypass the setting.
+Access is off by default. An organization administrator or personal-account owner must select the intended account, open [Settings > Admin > API Access](https://app.supa-flow.io/settings/api-access), and check **Enable API access**. Administrator status alone does not bypass the setting.
 
 - For browser login, select **Supaflow CLI** under **OAuth applications**. API keys are not required.
-- For key-based login, select **Allow API keys**, then create/manage keys in the **Keys** tab. Existing keys require this setting too.
-- Click **Save changes**, review the permissions, then **Save access settings** before logging in.
+- For key-based login, select **Allow API keys**. Existing keys require this setting too.
+
+Click **Save API Access Changes**, review the permissions, then click **Save access settings**. For key-based login, you can now [create an API key](#api-keys-for-automation).
 
 Local `supaflow mcp` uses the same CLI credentials and permissions; the hosted ChatGPT/Claude selections do not grant local CLI access. A key can be used by the CLI even when CLI OAuth is unchecked. See the [API access guide](https://www.supa-flow.io/docs/settings/api-keys#enable-api-access-first) for the permission matrix and revocation limits.
 
@@ -77,7 +78,7 @@ subsequent commands. No client secret is embedded in the CLI.
 ### API keys for automation
 
 For CI, remote terminals, or other environments without a browser, create an API
-key in **Settings > API Keys** at [app.supa-flow.io](https://app.supa-flow.io).
+key in [Settings > API Keys](https://app.supa-flow.io/settings/api-keys).
 Keys are scoped to the organization active when you create them.
 
 ```bash
@@ -125,6 +126,9 @@ be able to find the installed `supaflow` executable. Remote operations use your
 existing CLI authentication and permissions; local connector authoring does not
 require login. An AI assistant is optional: the same operations are available
 as ordinary CLI commands.
+
+To connect ChatGPT or Claude without running a local MCP server, see the
+[hosted AI integrations](https://www.supa-flow.io/agentic-data-pipelines).
 
 ## Global Flags
 
@@ -182,6 +186,9 @@ supaflow connectors list
 ```
 
 ### Build a Python connector
+
+The [custom connector tutorial](https://www.supa-flow.io/docs/custom-connectors)
+walks through building a source, testing it locally, and running it on a private agent.
 
 Create a working example source, then check, test, and build it locally:
 
@@ -837,7 +844,7 @@ Schedules resolve by **name** or **UUID** (not api_name), since schedule names a
 
 ## Troubleshooting
 
-**Access denied after sign-in or with an existing key** -- Verify the intended account, administrator role, and saved **Settings > API Keys > Permissions** selections. Both **Enable API access** and the relevant method (**Supaflow CLI** OAuth or **Allow API keys**) must be enabled. A connected browser session or locally configured credential is not proof that remote access is allowed. Disabling blocks new exchanges; previously issued general-purpose tokens may remain valid for up to one hour.
+**Access denied after sign-in or with an existing key** -- Verify the intended account, administrator role, and saved [API access settings](#enable-access-in-supaflow-first). Both **Enable API access** and the relevant method (**Supaflow CLI** OAuth or **Allow API keys**) must be enabled. A connected browser session or locally configured credential is not proof that remote access is allowed. Disabling blocks new exchanges; previously issued general-purpose tokens may remain valid for up to one hour.
 
 **"Not authenticated"** -- Run `supaflow auth login` or set `SUPAFLOW_API_KEY`. If using an API key, verify it hasn't been revoked in the web app.
 
@@ -862,7 +869,10 @@ Schedules resolve by **name** or **UUID** (not api_name), since schedule names a
 ## Documentation and support
 
 - [CLI documentation](https://www.supa-flow.io/docs/cli)
+- [Building custom connectors](https://www.supa-flow.io/docs/custom-connectors)
+- [AI integrations](https://www.supa-flow.io/agentic-data-pipelines)
 - [Private Docker agent deployment](https://www.supa-flow.io/docs/settings/agents#deploying-a-self-hosted-docker-agent)
+- [Security and architecture](https://www.supa-flow.io/security)
 - [Python connector SDK](https://pypi.org/project/supaflow-python-sdk/)
 
 For help, contact [support@supa-flow.io](mailto:support@supa-flow.io).
