@@ -1,0 +1,20 @@
+[
+  "datasources_delete",
+  "datasources_reset_catalog",
+  "dbt_build",
+  "dbt_compile",
+  "dbt_docs_generate",
+  "dbt_docs_save",
+  "dbt_files_save",
+  "dbt_git_discard",
+  "dbt_run",
+  "dbt_seed",
+  "dbt_snapshot",
+  "dbt_test",
+  "jobs_cancel",
+  "pipelines_delete",
+  "pipelines_schema_select",
+  "pipelines_sync",
+  "projects_delete",
+  "schedules_delete"
+]

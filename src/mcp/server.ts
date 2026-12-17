@@ -1488,8 +1488,9 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'pipelines_schema_select',
     description:
-      "Set a pipeline's object selection from a JSON file (use selected-only pipelines_schema_list output by default; use all:true only when adding currently deselected objects).",
+      "Set a pipeline's object selection from a JSON file (use selected-only pipelines_schema_list output by default; use all:true only when adding currently deselected objects). This can overwrite saved selections. Review the changes and obtain explicit user confirmation immediately before applying them.",
     write: true,
+    destructive: true,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1541,8 +1542,10 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: 'pipelines_sync',
-    description: 'Trigger a pipeline sync. Returns the job; poll with jobs_status.',
+    description:
+      'Trigger a pipeline sync. Obtain explicit user confirmation before full_resync (resets cursors) or reset_target (drops and recreates destination tables). Returns the job; poll with jobs_status.',
     write: true,
+    destructive: true,
     timeoutMs: 120000,
     inputSchema: {
       type: 'object',
