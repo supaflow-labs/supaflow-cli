@@ -200,6 +200,8 @@ describe('annotations', () => {
     expect(destructiveNames).toEqual(
       expect.arrayContaining([
         'pipelines_delete',
+        'pipelines_schema_select',
+        'pipelines_sync',
         'datasources_delete',
         'datasources_reset_catalog',
         'schedules_delete',

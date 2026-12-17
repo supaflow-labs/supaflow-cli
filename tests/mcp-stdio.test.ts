@@ -4,6 +4,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import hostedDestructive from './fixtures/hosted-destructive-tools.json';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.resolve(HERE, '../dist/index.js');
@@ -30,7 +31,7 @@ function collect(stream: NodeJS.ReadableStream): { value: string } {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('supaflow mcp stdio', () => {
-  it('emits only valid JSON-RPC and lists 92 tools', async () => {
+  it('lists 92 tools with hosted destructive hints and local agent exceptions over JSON-RPC', async () => {
     const child = spawn(process.execPath, [DIST, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
     const out = collect(child.stdout);
     child.stdin.write(init);
@@ -42,7 +43,18 @@ describe('supaflow mcp stdio', () => {
     const lines = out.value.split('\n').filter((l) => l.trim());
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) expect(JSON.parse(l).jsonrpc).toBe('2.0'); // throws if non-JSON leaked
-    expect(lines.map((l) => JSON.parse(l)).find((m) => m.id === 2)?.result?.tools?.length).toBe(92);
+    const tools: Array<{ name: string; annotations: { destructiveHint: boolean; readOnlyHint: boolean } }> =
+      lines.map((l) => JSON.parse(l)).find((m) => m.id === 2).result.tools;
+    expect(tools).toHaveLength(92);
+    // The hosted route test reads this same fixture. Agent lifecycle is local only.
+    const destructive = new Set([...hostedDestructive, 'agent_remove', 'agent_upgrade']);
+    expect(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort()).toEqual(
+      [...destructive].sort(),
+    );
+    for (const { name, annotations } of tools) {
+      expect(annotations.destructiveHint, name).toBe(destructive.has(name));
+      if (destructive.has(name)) expect(annotations.readOnlyHint, name).toBe(false);
+    }
   }, 10000);
 
   it.each(['oauth', 'api_key'])(
