@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 
 const args = process.argv.slice(2);
@@ -25,6 +25,25 @@ if (args.includes('datasources') && (args.includes('list') || args.includes('get
   process.stdout.write(JSON.stringify(args.includes('list')
     ? { data: rows, total: 3, limit: 25, offset: 0 }
     : rows[0]));
+  process.exit(0);
+}
+if (args.includes('projects') && args.includes('list')) {
+  console.log(JSON.stringify({ data: [{ id: 'project-1', warehouse_datasource_id: 'warehouse' }] }));
+  process.exit(0);
+}
+if (args.includes('pipelines') && args.includes('init')) {
+  console.log(JSON.stringify({ config: {} }));
+  process.exit(0);
+}
+if (args.includes('datasources') && args.includes('catalog') && args.includes('--output')) {
+  const rows = [
+    { fully_qualified_name: 'public.gone', deleted: true },
+    { fully_qualified_name: 'public.blocked', skipped_reason: 'UNSUPPORTED_TYPE' },
+    { fully_qualified_name: 'public.fixable', skipped_reason: 'MISSING_CURSOR' },
+    { fully_qualified_name: 'public.orders' },
+  ];
+  writeFileSync(args[args.indexOf('--output') + 1], JSON.stringify(rows));
+  console.log(JSON.stringify({ objects: rows.length }));
   process.exit(0);
 }
 if ((args[0] === 'docs' || args.includes('agent')) && process.env.SUPAFLOW_TEST_AGENT_LOG) {

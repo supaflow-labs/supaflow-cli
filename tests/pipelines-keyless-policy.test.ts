@@ -88,6 +88,7 @@ beforeEach(() => {
           return {
             data: {
               pipeline_id: 'pipeline-1',
+              source_datasource_id: 'source-1',
               pipeline_configs: currentConfig,
               destination_datasource_id: 'destination-1',
             },
@@ -110,6 +111,18 @@ beforeEach(() => {
     }
     if (name === 'release_reserved_schema_prefix') return { data: null, error: null };
     if (name === 'get_active_pipeline_version') return { data: [{ id: 'version-1' }], error: null };
+    if (name === 'get_pipeline_object_fields' || name === 'get_pipeline_metadata_mappings_keyset') {
+      const catalog = [
+        { fully_qualified_source_object_name: 'public.events', source_metadata: { skipped_reason: 'MISSING_CURSOR' } },
+        { fully_qualified_source_object_name: 'public.blocked', source_metadata: { skipped_reason: 'UNSUPPORTED_TYPE' } },
+        { fully_qualified_source_object_name: 'public.removed', merged_metadata: { deleted: true },
+          selected_source_metadata: { selected: true } },
+      ];
+      const data = params?.p_after_fully_qualified_name ? [] : catalog.filter(row =>
+        name !== 'get_pipeline_object_fields' ||
+        row.fully_qualified_source_object_name === params?.p_fully_qualified_source_object_name);
+      return { data, error: null };
+    }
     if (name === 'save_pipeline_metadata_mappings')
       return {
         data: [
@@ -174,6 +187,45 @@ async function run(
   registerPipelinesCommands(program);
   await program.parseAsync(['node', 'test', ...argv]);
 }
+
+describe('pipeline object availability at save time', () => {
+  const blocked = { fully_qualified_name: 'public.blocked', selected: true };
+  const valid = { fully_qualified_name: 'public.events', selected: true };
+  const removed = { fully_qualified_name: 'public.removed', selected: true };
+
+  async function select(objects: typeof valid[]) {
+    fs.writeFileSync(objectsPath, JSON.stringify(objects));
+    const program = new Command().exitOverride().option('--json');
+    registerPipelinesCommands(program);
+    await program.parseAsync(['node', 'test', 'pipelines', 'schema', 'select', 'existing', '--from', objectsPath]);
+  }
+
+  it.each([false, true])('rechecks a supplied selection before reserving or creating (MCP=%s)', async viaMcp => {
+    fs.writeFileSync(objectsPath, JSON.stringify([{ ...blocked, deleted: false, skipped_reason: null }]));
+    await expect(run('create', {}, viaMcp)).rejects.toThrow('public.blocked');
+    expect(mocks.rpc).toHaveBeenCalledWith('get_pipeline_object_fields', expect.objectContaining({
+      p_pipeline_id: null, p_datasource_id: 'source-1', p_deleted_object_mode: 'EXCLUDE',
+    }));
+    expect(mocks.rpc).not.toHaveBeenCalledWith('get_and_reserve_schema_prefix', expect.anything());
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
+  it('rejects the complete batch before saving any blocked or unknown selections', async () => {
+    await expect(select([valid, blocked])).rejects.toThrow('public.blocked');
+    await expect(select([{ fully_qualified_name: 'public.unknown', selected: true }])).rejects.toThrow('public.unknown');
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_pipeline_metadata_mappings', expect.anything());
+  });
+
+  it('keeps existing unavailable selections and permits explicit removal', async () => {
+    await select([valid, removed]);
+    expect(mocks.rpc).toHaveBeenCalledWith('save_pipeline_metadata_mappings', expect.objectContaining({
+      p_mappings: [valid, removed],
+    }));
+    mocks.rpc.mockClear();
+    await select([{ ...removed, selected: false }]);
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['save_pipeline_metadata_mappings']);
+  });
+});
 
 describe('destination prefix reservation before pipeline create', () => {
   it.each([false, true])('requires cross-type confirmation before inserting (MCP=%s)', async (viaMcp) => {

@@ -35,7 +35,11 @@ import {
   savePipelineMetadataMappings,
 } from '../lib/metadata-mappings.js';
 import { fetchAllRowsByKey } from '../lib/supabase-pagination.js';
-import { schemaMappingFromCatalogRow } from '../lib/schema-availability.js';
+import {
+  catalogRowAvailabilityMetadata,
+  isSchemaObjectUnavailable,
+  schemaMappingFromCatalogRow,
+} from '../lib/schema-availability.js';
 
 interface PipelineRow {
   pipeline_id: string;
@@ -112,6 +116,49 @@ export async function fetchDefaultPipelineObjectMappings(
   });
 
   return catalog.map(schemaMappingFromCatalogRow);
+}
+
+async function validateObjectSelection(
+  supabase: Pick<SupabaseClient, 'rpc' | 'from'>,
+  datasourceId: string,
+  pipelineId: string | null,
+  mappings: SchemaMapping[],
+) {
+  const selected = mappings.filter((item) => item.selected);
+  if (!selected.length) return;
+
+  // A single addition needs only one exact lookup. Validate a batch against
+  // current catalog summaries before saving any of its chunks.
+  const deletedObjectMode = pipelineId ? 'INCLUDE_SELECTED' : 'EXCLUDE';
+  let rows: Record<string, unknown>[];
+  if (selected.length === 1) {
+    const { data, error } = await supabase.rpc('get_pipeline_object_fields', {
+      p_pipeline_id: pipelineId,
+      p_datasource_id: datasourceId,
+      p_fully_qualified_source_object_name: selected[0].fully_qualified_name,
+      p_deleted_object_mode: deletedObjectMode,
+    });
+    if (error || !Array.isArray(data)) {
+      throw new CliError('Pipeline object lookup failed.', ErrorCode.API_ERROR);
+    }
+    rows = data;
+  } else {
+    rows = await fetchAllMetadataMappings(supabase, {
+      pipelineId, datasourceId, includeFields: false, deletedObjectMode,
+    });
+  }
+  const eligible = new Set(rows
+    .filter((row) => !isSchemaObjectUnavailable(catalogRowAvailabilityMetadata(row))
+      || (pipelineId && schemaMappingFromRpcRow(row).selected))
+    .map((row) => row.fully_qualified_source_object_name));
+  for (const item of selected) {
+    if (!eligible.has(item.fully_qualified_name)) {
+      throw new CliError(
+        `Unknown or unavailable source object: ${item.fully_qualified_name}`,
+        ErrorCode.INVALID_INPUT,
+      );
+    }
+  }
 }
 
 interface SelectedSchemaRow extends Record<string, unknown> {
@@ -635,6 +682,25 @@ export function registerPipelinesCommands(program: Command): void {
             dest.connector_version_capabilities_config || null,
           );
 
+          // Validate the current source before reserving a prefix or creating a draft.
+          const objectMappings = opts.objects
+            ? readSchemaMappingFile(opts.objects)
+            : await fetchDefaultPipelineObjectMappings(supabase, src.id);
+          if (!objectMappings.length && !opts.objects) {
+            throw new CliError(
+              'No objects discovered in source. Run "supaflow datasources refresh <source>" first.',
+              ErrorCode.INVALID_INPUT,
+            );
+          }
+          const selectedObjectCount = objectMappings.filter((mapping) => mapping.selected).length;
+          if (!selectedObjectCount) {
+            throw new CliError(
+              'No selectable objects were selected. Review the source catalog or provide --objects with at least one available object.',
+              ErrorCode.INVALID_INPUT,
+            );
+          }
+          if (opts.objects) await validateObjectSelection(supabase, src.id, null, objectMappings);
+
           // 6. Generate api_name and extract user ID from JWT
           const apiName = generateApiName(opts.name);
           const jwtPayload = JSON.parse(
@@ -716,48 +782,10 @@ export function registerPipelinesCommands(program: Command): void {
 
           // Steps 8-9 can fail after the draft insert. Wrap in try/catch
           // to clean up the orphaned draft pipeline on any failure.
-          let objectMappings: Array<{
-            fully_qualified_name: string;
-            selected: boolean;
-            fields: unknown;
-          }>;
-          let selectedObjectCount = 0;
           try {
-            // 8. Fetch object selections and save schema mappings
+            // 8. Save the validated schema mappings
             if (!outputOptions.json) {
               process.stderr.write('Selecting objects...\n');
-            }
-
-            if (opts.objects) {
-              // User-provided object selection (strict validation)
-              objectMappings = readSchemaMappingFile(opts.objects);
-            } else {
-              // Match the UI's select-all behavior: permanently unavailable
-              // objects remain deselected, while fixable reasons remain selectable.
-              try {
-                objectMappings = await fetchDefaultPipelineObjectMappings(supabase, src.id);
-              } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
-                throw new CliError(
-                  `Failed to fetch source catalog: ${message}`,
-                  ErrorCode.API_ERROR,
-                );
-              }
-
-              if (objectMappings.length === 0) {
-                throw new CliError(
-                  'No objects discovered in source. Run "supaflow datasources refresh <source>" first.',
-                  ErrorCode.INVALID_INPUT,
-                );
-              }
-            }
-
-            selectedObjectCount = objectMappings.filter((mapping) => mapping.selected).length;
-            if (selectedObjectCount === 0) {
-              throw new CliError(
-                'No selectable objects were selected. Review the source catalog or provide --objects with at least one available object.',
-                ErrorCode.INVALID_INPUT,
-              );
             }
 
             const mappingResult = await savePipelineMetadataMappings(
@@ -972,7 +1000,7 @@ export function registerPipelinesCommands(program: Command): void {
     .description(
       'List selected objects for a pipeline (JSON output is consumable by schema select --from)',
     )
-    .option('--all', 'Include deselected objects')
+    .option('--all', 'Include deselected objects available for selection')
     .option(
       '--with-fields',
       'Include per-object field selections in JSON output. The raw JSON remains consumable by pipelines create --objects and schema select --from.',
@@ -1037,10 +1065,13 @@ export function registerPipelinesCommands(program: Command): void {
             }
 
             rows.push(
-              ...allMappings.map((row) => ({
-                row,
-                mapping: schemaMappingFromRpcRow(row, { withFields: opts.withFields === true }),
-              })),
+              ...allMappings
+                .map((row) => ({
+                  row,
+                  mapping: schemaMappingFromRpcRow(row, { withFields: opts.withFields === true }),
+                }))
+                .filter(({ row, mapping }) =>
+                  mapping.selected || !isSchemaObjectUnavailable(catalogRowAvailabilityMetadata(row))),
             );
           } else {
             try {
@@ -1116,6 +1147,9 @@ export function registerPipelinesCommands(program: Command): void {
           source_datasource_id: string;
         };
 
+        await validateObjectSelection(
+          supabase, pipelineRow.source_datasource_id, pipelineRow.pipeline_id, objectMappings,
+        );
         const result = await savePipelineMetadataMappings(
           supabase,
           pipelineRow.pipeline_id,
@@ -1162,6 +1196,9 @@ export function registerPipelinesCommands(program: Command): void {
 
         const mapping = [{ fully_qualified_name: objectName, selected: true, fields: null }];
 
+        await validateObjectSelection(
+          supabase, pipelineRow.source_datasource_id, pipelineRow.pipeline_id, mapping,
+        );
         const result = await savePipelineMetadataMappings(
           supabase,
           pipelineRow.pipeline_id,

@@ -320,16 +320,13 @@ export function applyConfigPatch(baseConfig: Json, patch: Json = {}) {
 
 export function applyObjectSelection(objects: Json[], selection: Json) {
   if (!selection || selection.mode === 'all') {
-    const selected = objects
-      .filter((object) => !isSchemaObjectUnavailable(object))
-      .map((object) => object.fully_qualified_name);
     return {
       mode: 'all',
       objects: objects.map((object) => ({
         ...object,
         selected: !isSchemaObjectUnavailable(object),
       })),
-      selected,
+      selected: availableObjectNames(objects),
       missing: [],
     };
   }
@@ -405,8 +402,9 @@ export function buildPipelineCreateFromPlanArgv({
   return argv;
 }
 
-function objectNames(objects: Json[]) {
+function availableObjectNames(objects: Json[]) {
   return objects
+    .filter((object) => !isSchemaObjectUnavailable(object))
     .map((o) => o.fully_qualified_name)
     .filter((name) => typeof name === 'string' && name.length > 0);
 }
@@ -2016,16 +2014,15 @@ async function preparePipelineCreate(args: ToolArgs) {
     throw new Error('datasources catalog output file did not contain an object array.');
   }
 
-  const names = objectNames(objects);
-  const defaultSelection = applyObjectSelection(objects, { mode: 'all' });
+  const names = availableObjectNames(objects);
   const previewLimit = normalizeObjectPreviewLimit(args.object_preview_limit);
   const warnings: string[] = [];
-  if (names.length === 0) {
+  if (objects.length === 0) {
     warnings.push(
       'No discovered source objects were found. Refresh the datasource catalog before creating a pipeline.',
     );
   }
-  const unavailableCount = objects.length - defaultSelection.selected.length;
+  const unavailableCount = objects.length - names.length;
   if (unavailableCount > 0) {
     warnings.push(
       `${unavailableCount} permanently unavailable source object(s) will remain deselected when object_selection.mode is "all".`,
@@ -2187,7 +2184,7 @@ async function createPipelineFromPlan(args: ToolArgs) {
     object_selection: {
       mode: selection.mode,
       selected_count: selection.selected.length,
-      total_count: objects.length,
+      total_count: availableObjectNames(objects).length,
       selected_preview: selection.selected.slice(0, DEFAULT_OBJECT_PREVIEW_LIMIT),
       objects_file: paths.selectedObjectsFile,
     },

@@ -17,8 +17,8 @@ function asObject(value: unknown): JsonObject | null {
 export function catalogRowAvailabilityMetadata(row: JsonObject): JsonObject {
   return (
     asObject(row.merged_metadata) ??
-    asObject(row.selected_source_metadata) ??
     asObject(row.source_metadata) ??
+    asObject(row.selected_source_metadata) ??
     {}
   );
 }
