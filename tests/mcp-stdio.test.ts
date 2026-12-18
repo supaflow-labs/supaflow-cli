@@ -305,15 +305,18 @@ describe.each(['2025-06-18', '2025-11-25', '2026-07-28'] as const)('stdio MCP en
     expect(start?.description).not.toMatch(/(?:^|\. )(?:check|call|run) agent_status after success/i);
   });
 
-  it('lets an upgrade already replacing a container finish even if the client cancels', async () => {
+  it.each([
+    ['agent_upgrade', { name: 'west' }, 'upgrade'],
+    ['docs', { topic: 'agents', output_file: 'agents.md' }, 'docs'],
+  ] as const)('lets %s finish an in-flight write if the client cancels', async (name, args, command) => {
     writeFileSync(agentLog, '');
     const controller = new AbortController();
-    const upgrading = client.callTool(
-      { name: 'agent_upgrade', arguments: { name: 'west' } },
+    const writing = client.callTool(
+      { name, arguments: args },
       { signal: controller.signal },
     );
-    await vi.waitFor(() => expect(readFileSync(agentLog, 'utf8')).toContain('upgrade'));
-    const cancelled = expect(upgrading).rejects.toThrow();
+    await vi.waitFor(() => expect(readFileSync(agentLog, 'utf8')).toContain(command));
+    const cancelled = expect(writing).rejects.toThrow();
     controller.abort();
     await cancelled;
     await vi.waitFor(() => expect(agentCalls().at(-1)).toBe('finished'));

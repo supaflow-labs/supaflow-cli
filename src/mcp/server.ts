@@ -1815,7 +1815,7 @@ async function execSupaflowArgv(
  * own stdout/stderr split), so returning stdout alone silently drops
  * anything the process wrote to stderr.
  */
-async function execSupaflowArgvRaw(argv: string[], timeoutMs: number, signal: AbortSignal): Promise<string> {
+async function execSupaflowArgvRaw(argv: string[], timeoutMs: number, signal?: AbortSignal): Promise<string> {
   const { stdout, stderr } = await execFileP(
     process.execPath,
     [CLI_ENTRY, ...CHILD_OVERRIDE_ARGV, ...argv],
@@ -1969,13 +1969,15 @@ function execEnrollment(
 
 async function runSupaflow(spec: ToolSpec, args: ToolArgs, signal: AbortSignal) {
   const argv = buildSupaflowArgv(spec.name, args);
-  if (spec.json === false) return execSupaflowArgvRaw(argv, spec.timeoutMs || 60000, signal);
+  // Let writes finish or roll back even if the caller disconnects. This also
+  // covers raw-text tools such as docs that write to the host filesystem.
+  const childSignal = spec.readOnly ? signal : undefined;
+  if (spec.json === false) return execSupaflowArgvRaw(argv, spec.timeoutMs || 60000, childSignal);
   return execSupaflowArgv(
     argv,
     spec.timeoutMs || 60000,
     spec.stdinField ? args[spec.stdinField] : undefined,
-    // Do not SIGTERM a mutation mid-flight. An upgrade may still need to roll back.
-    spec.readOnly ? signal : undefined,
+    childSignal,
   );
 }
 
