@@ -1,4 +1,4 @@
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { once } from 'node:events';
 
 const args = process.argv.slice(2);
@@ -27,9 +27,14 @@ if (args.includes('datasources') && (args.includes('list') || args.includes('get
     : rows[0]));
   process.exit(0);
 }
-if (args.includes('agent') && process.env.SUPAFLOW_TEST_AGENT_LOG) {
+if ((args[0] === 'docs' || args.includes('agent')) && process.env.SUPAFLOW_TEST_AGENT_LOG) {
   appendFileSync(process.env.SUPAFLOW_TEST_AGENT_LOG, JSON.stringify(args) + '\n');
   const container = args[args.indexOf('--name') + 1];
+  if (args[0] === 'docs' || args.includes('upgrade')) {
+    // Leave time for the test to cancel during a file write or container replacement.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    appendFileSync(process.env.SUPAFLOW_TEST_AGENT_LOG, '"finished"\n');
+  }
   const running = {
     workspace_id: 'ws_test',
     container,
@@ -53,7 +58,7 @@ if (args.includes('agent') && process.env.SUPAFLOW_TEST_AGENT_LOG) {
     }
     const unused = ['west', 'east', 'raced'].includes(container);
     process.stdout.write(JSON.stringify({
-      workspace_id: 'ws_test',
+      workspace_id: existsSync(process.env.SUPAFLOW_TEST_AGENT_LOG + '.switch') ? 'ws_other' : 'ws_test',
       container,
       container_status: 'missing',
       identity_volume_exists: !unused,

@@ -20,15 +20,19 @@
 // or the host ~/.supaflow/config.json (OAuth or API key). Each child invocation
 // rereads credentials; the CLI refreshes OAuth tokens without exposing them to MCP.
 
-import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import { dbtInterfaces, dbtFieldSchema, dbtPositionals, dbtFlag, dbtOptionKind } from '../lib/dbtOperations.js';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import {
-  ListToolsRequestSchema,
-  CallToolRequestSchema,
+  Server,
+  CLIENT_CAPABILITIES_META_KEY,
+  acceptedContent,
+  inputRequired,
+  type ClientCapabilities,
+  type Tool,
+  type ServerContext,
   type CallToolResult,
-} from '@modelcontextprotocol/sdk/types.js';
+} from '@modelcontextprotocol/server';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -93,8 +97,8 @@ interface ToolSpec {
   json?: boolean;
   timeoutMs?: number;
   stdinField?: string;
-  inputSchema?: Record<string, unknown>;
-  outputSchema?: Record<string, unknown>;
+  inputSchema?: { type: 'object'; [keyword: string]: unknown };
+  outputSchema?: Tool['outputSchema'];
   build?: (args: ToolArgs) => string[];
   handler?: (args: ToolArgs) => Promise<CallToolResult>;
 }
@@ -415,20 +419,20 @@ function toolResult(message: string, structuredContent?: Record<string, unknown>
 }
 
 const idSchema = (label = 'UUID or api_name') => ({
-  type: 'object',
+  type: 'object' as const,
   properties: { identifier: { type: 'string', description: label } },
   required: ['identifier'],
   additionalProperties: false,
 });
 const jobIdSchema = {
-  type: 'object',
+  type: 'object' as const,
   properties: { id: { type: 'string', description: 'Job UUID' } },
   required: ['id'],
   additionalProperties: false,
 };
 
 const pipelinePrepareCreateOutputSchema = {
-  type: 'object',
+  type: 'object' as const,
   properties: {
     plan_id: { type: 'string' },
     plan_dir: { type: 'string' },
@@ -481,7 +485,7 @@ const pipelinePrepareCreateOutputSchema = {
 };
 
 const pipelineCreateFromPlanOutputSchema = {
-  type: 'object',
+  type: 'object' as const,
   properties: {
     plan_id: { type: 'string' },
     pipeline: { type: 'object', additionalProperties: true },
@@ -592,7 +596,7 @@ const AUTHORING_TOOLS: ToolSpec[] = [
     write: name !== 'doctor',
     timeoutMs: 300000,
     inputSchema: {
-      type: 'object',
+      type: 'object' as const,
       properties: name === 'doctor' ? {
         ...authoringProjectProperties,
         prerequisites: { type: 'boolean', description: 'Check the default scaffold prerequisites only. Omit project_dir.' },
@@ -1787,11 +1791,13 @@ async function execSupaflowArgv(
   argv: string[],
   timeoutMs = 60000,
   input?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const child = execFileP(process.execPath, [CLI_ENTRY, ...CHILD_OVERRIDE_ARGV, ...argv], {
     env: { ...process.env, ...CHILD_OVERRIDE_ENV },
     maxBuffer: 32 * 1024 * 1024,
     timeout: timeoutMs,
+    signal,
   });
   if (input !== undefined) {
     child.child.stdin?.on('error', () => {
@@ -1809,7 +1815,7 @@ async function execSupaflowArgv(
  * own stdout/stderr split), so returning stdout alone silently drops
  * anything the process wrote to stderr.
  */
-async function execSupaflowArgvRaw(argv: string[], timeoutMs = 60000): Promise<string> {
+async function execSupaflowArgvRaw(argv: string[], timeoutMs: number, signal?: AbortSignal): Promise<string> {
   const { stdout, stderr } = await execFileP(
     process.execPath,
     [CLI_ENTRY, ...CHILD_OVERRIDE_ARGV, ...argv],
@@ -1817,6 +1823,7 @@ async function execSupaflowArgvRaw(argv: string[], timeoutMs = 60000): Promise<s
       env: { ...process.env, ...CHILD_OVERRIDE_ENV },
       maxBuffer: 32 * 1024 * 1024,
       timeout: timeoutMs,
+      signal,
     },
   );
   if (!stderr || !stderr.trim()) return stdout;
@@ -1824,45 +1831,98 @@ async function execSupaflowArgvRaw(argv: string[], timeoutMs = 60000): Promise<s
   return `${stdout}${stdout.endsWith('\n') ? '' : '\n'}${stderr}`;
 }
 
-async function confirmEnrollment(server: Server, args: ToolArgs, signal: AbortSignal) {
+// A stdio connection owns its prompts. Only a random single-use handle crosses
+// the wire. Consume it before any asynchronous work, even for a declined form.
+function enrollmentPrompts() {
+  const pending = new Map<string, { digest: string; expires: number; signal: AbortSignal }>();
+  return {
+    issue(digest: string, signal: AbortSignal) {
+      // Bound abandoned prompts, including clients that disconnect mid-form.
+      if (pending.size >= 32) pending.delete(pending.keys().next().value!);
+      const id = crypto.randomUUID();
+      pending.set(id, { digest, expires: Date.now() + 600_000, signal });
+      return id;
+    },
+    verify(id: string) {
+      const prompt = pending.get(id);
+      pending.delete(id);
+      if (!prompt || prompt.signal.aborted || prompt.expires <= Date.now()) {
+        throw new Error('Invalid or expired enrollment prompt');
+      }
+      return prompt.digest;
+    },
+  };
+}
+
+async function enrollAgent(
+  args: ToolArgs,
+  argv: string[],
+  req: ServerContext['mcpReq'],
+  prompts: ReturnType<typeof enrollmentPrompts>,
+  supportsForm: boolean,
+  timeout?: number,
+) {
+  const { signal, inputResponses } = req;
   const name = args.name;
   if (!name) throw new Error('Fresh enrollment requires an explicit container name.');
-  if (!server.getClientCapabilities()?.elicitation?.form) {
+  if (!supportsForm) {
     throw new Error('Enrollment requires a client with interactive confirmation. Stop here. The user can enroll in their own terminal.');
   }
+  const prior = req.requestState<string>();
+  const answer = acceptedContent(inputResponses, 'enrollment');
+  if (prior !== undefined && (
+    !answer || answer.container !== name || Object.keys(answer).length !== 1 ||
+    Object.keys(inputResponses ?? {}).length !== 1 || req.droppedInputResponseKeys?.length
+  )) {
+    throw new Error(
+      'Enrollment was not confirmed. This request created no identity and changed no approval. ' +
+      'Agent registration status: not_checked. Existing registration and routing are unknown. Stop without retrying.',
+    );
+  }
   const status = parseCliJson(
-    await execSupaflowArgv(buildSupaflowArgv('agent_status', { name })),
+    await execSupaflowArgv(buildSupaflowArgv('agent_status', { name }), 60000, undefined, signal),
     'agent status',
   );
+  signal.throwIfAborted();
   if (status.container !== name || status.container_status !== 'missing' ||
       status.identity_volume_exists !== false || status.identity_state !== 'absent' ||
       typeof status.workspace_id !== 'string' || !status.workspace_id) {
     throw new Error('Cannot verify an unused enrollment target. Review agent_status before continuing.');
   }
   const question = enrollmentQuestion(name, status.workspace_id, args.image, args.api_url, args.approve);
-  const result = await server.elicitInput({
-    mode: 'form',
-    message: `${question} Type the container name to confirm.`,
-    requestedSchema: {
-      type: 'object',
-      properties: { container: { type: 'string', title: 'Container name' } },
-      required: ['container'],
-    },
-  }, { signal });
-  if (signal.aborted || result.action !== 'accept' || result.content?.container !== name) {
-    throw new Error(
-      'Enrollment was not confirmed. This request created no identity and changed no approval. ' +
-      'Agent registration status: not_checked. Existing registration and routing are unknown. Stop without retrying.',
-    );
+  // Include the full argv because the operator-facing question redacts URL details.
+  const digest = crypto.createHash('sha256').update(JSON.stringify([argv, question])).digest('hex');
+  if (prior === undefined) {
+    return inputRequired({
+      requestState: prompts.issue(digest, signal),
+      inputRequests: {
+        enrollment: inputRequired.elicit({
+          message: `${question} Type the container name to confirm.`,
+          requestedSchema: {
+            type: 'object',
+            properties: { container: { type: 'string', title: 'Container name' } },
+            required: ['container'],
+          },
+        }),
+      },
+    });
   }
-  return { workspace: status.workspace_id, decision: { type: 'confirm-enrollment', question, container: name } };
+  if (prior !== digest) throw new Error('Enrollment target changed. Stop and review the new plan.');
+  const out = await execEnrollment(argv, {
+    workspace: status.workspace_id,
+    decision: { type: 'confirm-enrollment', question, container: name },
+  }, signal, timeout);
+  return { content: [{ type: 'text' as const, text: out || '(no output)' }] };
 }
 
 // Only a completed client form gets an IPC channel to the CLI. Keep consent
 // out of tool arguments, shell flags, environment variables and stdin.
 function execEnrollment(
   argv: string[],
-  confirmation: Awaited<ReturnType<typeof confirmEnrollment>>,
+  confirmation: {
+    workspace: string;
+    decision: { type: 'confirm-enrollment'; question: string; container: string };
+  },
   signal: AbortSignal,
   timeout = 60000,
 ): Promise<string> {
@@ -1907,17 +1967,17 @@ function execEnrollment(
   });
 }
 
-async function runSupaflow(spec: ToolSpec, args: ToolArgs, server: Server, signal: AbortSignal) {
+async function runSupaflow(spec: ToolSpec, args: ToolArgs, signal: AbortSignal) {
   const argv = buildSupaflowArgv(spec.name, args);
-  if (spec.name === 'agent_start' && args.enroll === true) {
-    const confirmation = await confirmEnrollment(server, args, signal);
-    return execEnrollment(argv, confirmation, signal, spec.timeoutMs);
-  }
-  if (spec.json === false) return execSupaflowArgvRaw(argv, spec.timeoutMs || 60000);
+  // Let writes finish or roll back even if the caller disconnects. This also
+  // covers raw-text tools such as docs that write to the host filesystem.
+  const childSignal = spec.readOnly ? signal : undefined;
+  if (spec.json === false) return execSupaflowArgvRaw(argv, spec.timeoutMs || 60000, childSignal);
   return execSupaflowArgv(
     argv,
     spec.timeoutMs || 60000,
     spec.stdinField ? args[spec.stdinField] : undefined,
+    childSignal,
   );
 }
 
@@ -2155,32 +2215,53 @@ export function listToolDefinitions() {
   }));
 }
 
-export function createServer() {
+export function createServer(era: 'legacy' | 'modern') {
+  const prompts = enrollmentPrompts();
   const server = new Server(
     { name: 'supaflow', version: SERVER_VERSION },
     {
       capabilities: { tools: {} },
+      requestState: { verify: prompts.verify },
       instructions:
         'Use dbt_projects_import for Git projects, dbt_git_status before branch edits, and dbt_files_list/get/save for source. Queue individual jobs with dbt_compile, dbt_run and dbt_test, wait for the job with jobs_status, then inspect each test with dbt_run_results. Use dbt_docs_get, dbt_lineage, dbt_catalog and dbt_preview for exploration.',
     },
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  server.setRequestHandler('tools/list', async () => ({
     tools: listToolDefinitions(),
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (req, extra): Promise<CallToolResult> => {
+  server.setRequestHandler('tools/call', async (req, { mcpReq }) => {
     const { name, arguments: args = {} } = req.params;
     const spec = BY_NAME.get(name);
     if (!spec) {
       return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] };
     }
     try {
+      mcpReq.signal.throwIfAborted();
+      const enrollment = name === 'agent_start' && args.enroll === true;
+      const hasState = mcpReq.requestState() !== undefined;
+      const hasResponse = mcpReq.inputResponses !== undefined || !!mcpReq.droppedInputResponseKeys?.length;
+      if ((hasState || hasResponse) && (!enrollment || !hasState)) {
+        throw new Error('Unexpected confirmation. Stop and review the target.');
+      }
+      if (enrollment) {
+        const envelope: { [CLIENT_CAPABILITIES_META_KEY]?: ClientCapabilities } | undefined = mcpReq.envelope;
+        const capabilities = era === 'modern'
+          ? envelope?.[CLIENT_CAPABILITIES_META_KEY]
+          : server.getClientCapabilities();
+        // A bare elicitation declaration implies a form. URL-only clients cannot confirm.
+        const elicitation = capabilities?.elicitation;
+        const supportsForm = !!elicitation && (!!elicitation.form || !elicitation.url);
+        return await enrollAgent(
+          args, buildSupaflowArgv(name, args), mcpReq, prompts, supportsForm, spec.timeoutMs,
+        );
+      }
       if (spec.handler) {
         validateToolInput(spec, args);
-        return await spec.handler(args);
+        return server.projectCallToolResult(await spec.handler(args), spec.outputSchema);
       }
-      const out = await runSupaflow(spec, args, server, extra.signal);
+      const out = await runSupaflow(spec, args, mcpReq.signal);
       return { content: [{ type: 'text', text: out || '(no output)' }] };
     } catch (err) {
       // CLI errors emit {"error":{code,message}} on stdout with a non-zero exit.
@@ -2204,7 +2285,5 @@ export function createServer() {
 export async function main(overrides: { env?: Record<string, string>; argv?: string[] } = {}) {
   CHILD_OVERRIDE_ENV = overrides.env ?? {};
   CHILD_OVERRIDE_ARGV = overrides.argv ?? [];
-  const server = createServer();
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  serveStdio(({ era }) => createServer(era));
 }

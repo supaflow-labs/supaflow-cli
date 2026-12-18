@@ -1,12 +1,13 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { ElicitRequestSchema, type ElicitResult } from '@modelcontextprotocol/sdk/types.js';
-import { spawn } from 'node:child_process';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { Client, type ElicitResult, type JSONRPCResponse } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { listToolDefinitions } from '../src/mcp/server.js';
+import { VERSION } from '../src/version.js';
 import hostedDestructive from './fixtures/hosted-destructive-tools.json';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -34,6 +35,17 @@ function collect(stream: NodeJS.ReadableStream): { value: string } {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('supaflow mcp stdio', () => {
+  it('refuses old Node runtimes before starting the SDK without writing to stdout', () => {
+    const result = spawnSync(process.execPath, [
+      '--input-type=module', '-e',
+      `Object.defineProperty(process.versions, 'node', { value: '19.9.0' });
+       await import('./bin/supaflow.mjs');`,
+    ], { cwd: path.resolve(HERE, '..'), encoding: 'utf8' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Node.js 20 or newer');
+    expect(result.stdout).toBe('');
+  });
+
   it('lists 92 tools with hosted destructive hints and local agent exceptions over JSON-RPC', async () => {
     const child = spawn(process.execPath, [DIST, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
     const out = collect(child.stdout);
@@ -237,10 +249,13 @@ describe('supaflow mcp stdio', () => {
   }, 10000);
 });
 
-describe('stdio MCP enrollment and recovery', () => {
+describe.each(['2025-06-18', '2025-11-25', '2026-07-28'] as const)('stdio MCP enrollment and recovery (%s)', (version) => {
   const client = new Client(
     { name: 'interactive-client', version: '1' },
-    { capabilities: { elicitation: { form: {} } } },
+    {
+      capabilities: { elicitation: { form: {} } },
+      versionNegotiation: { mode: version === '2026-07-28' ? { pin: version } : 'legacy' },
+    },
   );
   const prompts: string[] = [];
   let response: ElicitResult;
@@ -248,15 +263,28 @@ describe('stdio MCP enrollment and recovery', () => {
   beforeAll(async () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'supaflow-mcp-agent-'));
     agentLog = path.join(directory, 'calls.jsonl');
-    client.setRequestHandler(ElicitRequestSchema, (req) => {
+    client.setRequestHandler('elicitation/create', (req) => {
       prompts.push(req.params.message);
       return response;
     });
-    await client.connect(new StdioClientTransport({
+    const transport = new StdioClientTransport({
       command: process.execPath,
       args: [DIST, 'mcp'],
       env: { SUPAFLOW_CLI_ENTRY: STUB, SUPAFLOW_TEST_AGENT_LOG: agentLog },
-    }));
+    });
+    if (version === '2025-06-18') {
+      // The SDK only pins modern revisions. Reproduce Codex's older initialize
+      // request and let the real client handle the negotiated legacy protocol.
+      const send = transport.send.bind(transport);
+      transport.send = (message) => {
+        if ('method' in message && message.method === 'initialize') {
+          return send({ ...message, params: { ...message.params, protocolVersion: version } });
+        }
+        return send(message);
+      };
+    }
+    await client.connect(transport);
+    expect(client.getNegotiatedProtocolVersion()).toBe(version);
     return () => rmSync(directory, { recursive: true, force: true });
   });
   afterAll(() => client.close());
@@ -267,12 +295,31 @@ describe('stdio MCP enrollment and recovery', () => {
 
   it('advertises job eligibility and avoids a redundant status check after start', async () => {
     const { tools } = await client.listTools();
+    expect(tools).toEqual(JSON.parse(JSON.stringify(listToolDefinitions())));
+    expect(client.getServerVersion()?.version).toBe(VERSION);
     const start = tools.find((tool) => tool.name === 'agent_start');
     const status = tools.find((tool) => tool.name === 'agent_status');
     expect(start?.description).toMatch(/verified/i);
     expect(start?.description).toContain('can_receive_jobs');
     expect(status?.description).toContain('can_receive_jobs');
     expect(start?.description).not.toMatch(/(?:^|\. )(?:check|call|run) agent_status after success/i);
+  });
+
+  it.each([
+    ['agent_upgrade', { name: 'west' }, 'upgrade'],
+    ['docs', { topic: 'agents', output_file: 'agents.md' }, 'docs'],
+  ] as const)('lets %s finish an in-flight write if the client cancels', async (name, args, command) => {
+    writeFileSync(agentLog, '');
+    const controller = new AbortController();
+    const writing = client.callTool(
+      { name, arguments: args },
+      { signal: controller.signal },
+    );
+    await vi.waitFor(() => expect(readFileSync(agentLog, 'utf8')).toContain(command));
+    const cancelled = expect(writing).rejects.toThrow();
+    controller.abort();
+    await cancelled;
+    await vi.waitFor(() => expect(agentCalls().at(-1)).toBe('finished'));
   });
 
   it('rejects a retained volume before prompting', async () => {
@@ -408,6 +455,7 @@ describe('stdio MCP enrollment and recovery', () => {
     });
     expect(agentCalls()).toEqual([
       ['agent', 'status', '--name', 'west', '--json'],
+      ['agent', 'status', '--name', 'west', '--json'],
       ['agent', 'start', '--name', 'west', '--enroll', approve ? '--approve' : '--no-approve',
         '--json', '--workspace', 'ws_test'],
       {
@@ -415,6 +463,121 @@ describe('stdio MCP enrollment and recovery', () => {
         question: message?.replace(/ Type the container name to confirm\.$/, ''),
       },
     ]);
+  });
+});
+
+// Exercise the untrusted reply on the wire, outside the SDK client's automatic
+// prompt handling. No application, Docker or live credentials are involved.
+describe('2026-07-28 enrollment round trips', () => {
+  let transport: StdioClientTransport;
+  let log: string;
+  let id = 0;
+  const args = { name: 'west', enroll: true, api_url: 'https://local.example/a' };
+  const tool = { name: 'agent_start', arguments: args };
+  const answer = { enrollment: { action: 'accept', content: { container: 'west' } } };
+  const calls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  const writes = () => calls().filter((call) => call[1] !== 'status');
+
+  beforeAll(async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'supaflow-mcp-rounds-'));
+    log = path.join(directory, 'calls.jsonl');
+    transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [DIST, 'mcp'],
+      env: { SUPAFLOW_CLI_ENTRY: STUB, SUPAFLOW_TEST_AGENT_LOG: log },
+    });
+    await transport.start();
+    return async () => {
+      await transport.close();
+      rmSync(directory, { recursive: true, force: true });
+    };
+  });
+
+  function call(params: Record<string, unknown>, capabilities: Record<string, unknown> = { elicitation: { form: {} } }) {
+    const requestId = ++id;
+    return new Promise<JSONRPCResponse>((resolve, reject) => {
+      transport.onerror = reject;
+      transport.onmessage = (message) => {
+        if ('id' in message && message.id === requestId && !('method' in message)) resolve(message);
+      };
+      const _meta = {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientInfo': { name: 'wire-test', version: '1' },
+        'io.modelcontextprotocol/clientCapabilities': capabilities,
+      };
+      transport.send({ jsonrpc: '2.0', id: requestId, method: 'tools/call', params: { ...params, _meta } })
+        .catch(reject);
+    });
+  }
+
+  async function prompt() {
+    writeFileSync(log, '');
+    const response = await call(tool);
+    if (!('result' in response)) throw new Error('Expected an enrollment form');
+    expect(response.result).toMatchObject({ resultType: 'input_required', requestState: expect.any(String) });
+    expect(writes()).toEqual([]);
+    return { ...tool, inputResponses: answer, requestState: response.result.requestState };
+  }
+
+  it('rejects a response without a prompt and a client without a form', async () => {
+    writeFileSync(log, '');
+    expect(await call({ ...tool, inputResponses: answer })).toMatchObject({ result: { isError: true } });
+    expect(await call(tool, {})).toMatchObject({ result: { isError: true } });
+    expect(await call(tool, { elicitation: { url: {} } })).toMatchObject({ result: { isError: true } });
+    expect(calls()).toEqual([]);
+  });
+
+  it('accepts the original bare form capability without taking action', async () => {
+    writeFileSync(log, '');
+    expect(await call(tool, { elicitation: {} })).toMatchObject({ result: { resultType: 'input_required' } });
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([
+    { approve: true }, { image: 'example/other' }, { api_url: 'https://local.example/b' },
+    { name: 'east' }, { enroll: false },
+  ])('refuses changed parameters %j even with a matching typed name', async (change) => {
+    const params = await prompt();
+    const updated = { ...args, ...change };
+    const inputResponses = { enrollment: { action: 'accept', content: { container: updated.name } } };
+    expect(await call({ ...params, arguments: updated, inputResponses })).toMatchObject({ result: { isError: true } });
+    expect(await call(params)).toMatchObject({ error: { code: -32602 } });
+    expect(writes()).toEqual([]);
+  });
+
+  it('rechecks the workspace before starting an enrollment child', async () => {
+    const params = await prompt();
+    writeFileSync(log + '.switch', '');
+    try {
+      expect(await call(params)).toMatchObject({ result: { isError: true } });
+      expect(writes()).toEqual([]);
+    } finally {
+      rmSync(log + '.switch');
+    }
+  });
+
+  it('never treats a reply as a different command or recycles declined consent', async () => {
+    for (const change of [
+      { name: 'agent_stop', arguments: { name: 'west' } },
+      { inputResponses: { enrollment: { action: 'decline' } } },
+      { inputResponses: { enrollment: { result: answer.enrollment } } },
+      { inputResponses: { enrollment: { action: 'accept', content: { container: 'west', approve: true } } } },
+      { inputResponses: {} },
+    ]) {
+      const params = await prompt();
+      expect(await call({ ...params, ...change })).toMatchObject({ result: { isError: true } });
+      expect(await call(params)).toMatchObject({ error: { code: -32602 } });
+      expect(writes()).toEqual([]);
+    }
+  });
+
+  it('rejects forged and replayed state and starts exactly once', async () => {
+    const params = await prompt();
+    expect(await call({ ...params, requestState: 'unknown' })).toMatchObject({ error: { code: -32602 } });
+    expect(writes()).toEqual([]);
+    expect(await call(params)).toMatchObject({ result: { content: expect.any(Array) } });
+    expect(await call(params)).toMatchObject({ error: { code: -32602 } });
+    expect(calls().filter((call) => call[1] === 'start')).toHaveLength(1);
   });
 });
 

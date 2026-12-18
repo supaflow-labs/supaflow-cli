@@ -30,7 +30,7 @@ assistants to [Supaflow Data](https://www.supa-flow.io) from one CLI.
 
 | Task | Requirements |
 |------|--------------|
-| Run the CLI or MCP server | Node.js 18 or later. Install Node.js from [nodejs.org](https://nodejs.org/). |
+| Run the CLI or MCP server | Node.js 20 or later. We recommend Node.js 22 or newer. Install it from [nodejs.org](https://nodejs.org/). |
 | Build and test connectors locally | Python 3.14 installed, plus network access for the initial package setup. No Supaflow account, login, workspace, or running agent is needed. The CLI prepares its Python tools and project dependencies. |
 | Manage Supaflow resources or register connectors | A [Supaflow account](https://app.supa-flow.io/sign-up), permitted CLI authentication, and access to the intended organization. Group reservation and connector registration require organization-admin or personal-account-owner access. |
 | Deploy a connector locally | Docker and a running compatible private agent. Local deployment itself does not require CLI login. Follow the existing [Docker agent deployment guide](https://www.supa-flow.io/docs/settings/agents#deploying-a-self-hosted-docker-agent). |
@@ -138,6 +138,13 @@ be able to find the installed `supaflow` executable. Remote operations use your
 existing CLI authentication and permissions; local connector authoring does not
 require login. An AI assistant is optional: the same operations are available
 as ordinary CLI commands.
+
+CLI 0.13.0 uses MCP SDK v2. The same stdio command serves clients using
+`initialize` or `server/discover`. New agent enrollment requires a client
+that can show an interactive form. Review the workspace, image, API host and
+job routing, then type the exact container name. Confirmation expires after
+ten minutes and works once. A declined form or changed target stops enrollment.
+Resuming an existing identity does not require a new enrollment form.
 
 To connect ChatGPT or Claude without running a local MCP server, see the
 [hosted AI integrations](https://www.supa-flow.io/agentic-data-pipelines).
