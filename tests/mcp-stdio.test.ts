@@ -1,12 +1,13 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Client, type ElicitResult, type JSONRPCResponse } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { listToolDefinitions } from '../src/mcp/server.js';
+import { readSchemaMappingFile } from '../src/lib/schema-file.js';
 import { VERSION } from '../src/version.js';
 import hostedDestructive from './fixtures/hosted-destructive-tools.json';
 
@@ -578,6 +579,63 @@ describe('2026-07-28 enrollment round trips', () => {
     expect(await call(params)).toMatchObject({ result: { content: expect.any(Array) } });
     expect(await call(params)).toMatchObject({ error: { code: -32602 } });
     expect(calls().filter((call) => call[1] === 'start')).toHaveLength(1);
+  });
+});
+
+describe('CLI and stdio MCP read parity', () => {
+  const client = new Client({ name: 'read-parity', version: '1' });
+  const env = {
+    HOME: path.join(HERE, 'fixtures'),
+    NODE_OPTIONS: `--import=${new URL('./fixtures/schema-job-fetch.mjs', import.meta.url).href}`,
+    SUPAFLOW_SUPABASE_URL: 'https://test.invalid',
+    SUPAFLOW_SUPABASE_ANON_KEY: 'test-only',
+    SUPAFLOW_API_KEY: 'test-only',
+    SUPAFLOW_WORKSPACE_ID: 'workspace-1',
+  };
+  beforeAll(async () => {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [DIST, 'mcp'], env }));
+  });
+  afterAll(() => client.close());
+
+  async function read(name: string, args: Record<string, unknown>, argv: string[]) {
+    const output = execFileSync(process.execPath, [DIST, ...argv, '--json'], { env, encoding: 'utf8' });
+    const reply = await client.callTool({ name, arguments: args });
+    expect(reply.isError).not.toBe(true);
+    const result = JSON.parse((reply.content as { text: string }[])[0].text);
+    expect(result).toStrictEqual(JSON.parse(output));
+    return result;
+  }
+
+  it.each([false, true])('exports importable schema selections with_fields=%s', async (withFields) => {
+    const rows = await read(
+      'pipelines_schema_list',
+      { identifier: 'orders', with_fields: withFields },
+      ['pipelines', 'schema', 'list', 'orders', ...(withFields ? ['--with-fields'] : [])],
+    );
+    const objects = ['schema.a', 'schema.b', 'schema.c'].map((fully_qualified_name) => ({
+      fully_qualified_name, selected: true,
+    }));
+    expect(rows).toStrictEqual(withFields ? [
+      { ...objects[0], fields: null },
+      { ...objects[1], fields: [] },
+      { ...objects[2], fields: [{ name: 'email', selected: false, primary_key: false, cursor_field: false }] },
+    ] : objects);
+    const directory = mkdtempSync(path.join(tmpdir(), 'schema-export-'));
+    try {
+      const file = path.join(directory, 'objects.json');
+      writeFileSync(file, JSON.stringify(rows));
+      expect(readSchemaMappingFile(file)).toStrictEqual(rows);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['11111111-1111-4111-8111-111111111111', { total_rows_source: 42, total_rows_destination: 0 }],
+    ['22222222-2222-4222-8222-222222222222', { total_rows_source: 0 }],
+  ] as const)('preserves recorded zeros and missing totals for job %s', async (id, expected) => {
+    const job = await read('jobs_get', { id }, ['jobs', 'get', id]);
+    expect(job.job_response).toStrictEqual(expected);
   });
 });
 

@@ -654,6 +654,10 @@ supaflow pipelines schema list <identifier> --with-fields --json > objects.json
 supaflow pipelines schema select <identifier> --from objects.json
 ```
 
+Schema list JSON omits `fields` by default. With `--with-fields`, `null` means
+field data was unavailable and `[]` means the returned field list was empty.
+Use `--with-fields` to inspect exclusions before editing a selection.
+
 Field exports preserve `deleted` when the source metadata supplies it. A field
 can retain `selected: true` as saved intent while `deleted: true` means it is no
 longer active. The deletion flag is source metadata; editing it does not restore
