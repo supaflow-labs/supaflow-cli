@@ -1,5 +1,4 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -15,8 +14,8 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { VERSION } from '../src/version.js';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 const python = process.env.SUPAFLOW_TEST_TOOLCHAIN_PYTHON;
 const uv = process.env.SUPAFLOW_TEST_UV;
@@ -454,7 +453,6 @@ assert entry.load().get_definition().kind == 'destination'
           const call = async (name: string, args: Record<string, unknown> = {}) => {
             const result = await client.callTool(
               { name, arguments: { project_dir: project, offline: true, ...args } },
-              undefined,
               { timeout: 120_000 },
             );
             expect(result.isError).not.toBe(true);
@@ -490,7 +488,6 @@ assert entry.load().get_definition().kind == 'destination'
                 offline: true,
               },
             },
-            undefined,
             { timeout: 120_000 },
           );
           expect(initialized.isError).not.toBe(true);
@@ -502,7 +499,6 @@ assert entry.load().get_definition().kind == 'destination'
               name: 'connectors_build',
               arguments: { project_dir: project, output: artifactDir, offline: true },
             },
-            undefined,
             { timeout: 120_000 },
           );
           expect(rejected.isError).toBe(true);
