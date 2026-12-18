@@ -82,7 +82,10 @@ function retryableBootstrapError(error: unknown): boolean {
   );
 }
 
-async function fetchBootstrap(apiKey: string): Promise<BootstrapResponse | null> {
+async function fetchBootstrap(
+  apiKey: string,
+  includeIdentity: boolean,
+): Promise<BootstrapResponse | null> {
   const url = new URL('/api/cli/bootstrap', getBootstrapUrl()).toString();
   const deadline = Date.now() + BOOTSTRAP_BUDGET_MS;
   for (let attempt = 0; attempt < BOOTSTRAP_MAX_ATTEMPTS; attempt++) {
@@ -94,6 +97,7 @@ async function fetchBootstrap(apiKey: string): Promise<BootstrapResponse | null>
     try {
       const response = await fetch(url, {
         method: 'POST',
+        body: includeIdentity ? JSON.stringify({ include_identity: true }) : undefined,
         redirect: 'error',
         signal: controller.signal,
         headers: {
@@ -138,6 +142,7 @@ async function fetchBootstrap(apiKey: string): Promise<BootstrapResponse | null>
 
 export interface AuthenticatedClient {
   client: SupabaseClient;
+  identity?: Pick<BootstrapResponse, 'org_id' | 'organization_name' | 'user_id' | 'principal_type'>;
   conn: {
     supabaseUrl: string;
     anonKey: string;
@@ -149,6 +154,7 @@ export async function createAuthenticatedClient(
   apiKey: string,
   supabaseUrlOverride?: string,
   authMethod: 'api_key' | 'oauth' = 'api_key',
+  { includeIdentity = false } = {},
 ): Promise<AuthenticatedClient> {
   const makeClient = (url: string, anonKey: string, bearerToken: string): AuthenticatedClient => ({
     client: createClient(url, anonKey, {
@@ -161,6 +167,9 @@ export async function createAuthenticatedClient(
   // 1. Explicit env var override (highest priority)
   // When using env vars, the apiKey itself is used as bearer token (assumed to be a JWT)
   const envOverride = getEnvOverride();
+  if (includeIdentity && authMethod === 'api_key' && (envOverride || supabaseUrlOverride)) {
+    throw new Error('Cannot verify Supaflow identity with a direct Supabase override.');
+  }
   if (envOverride && authMethod === 'api_key') {
     return makeClient(envOverride.url, envOverride.anonKey, apiKey);
   }
@@ -177,9 +186,14 @@ export async function createAuthenticatedClient(
   // 2. Bootstrap endpoint (required for normal operation)
   // Exchanges a Clerk API key or OAuth access token for a Supabase-compatible JWT.
   // The returned token (not the ak_ key) is used as the Supabase bearer token.
-  const bootstrap = await fetchBootstrap(apiKey);
+  const bootstrap = await fetchBootstrap(apiKey, includeIdentity);
   if (bootstrap) {
-    return makeClient(bootstrap.supabase_url, bootstrap.supabase_anon_key, bootstrap.token);
+    const result = makeClient(bootstrap.supabase_url, bootstrap.supabase_anon_key, bootstrap.token);
+    if (includeIdentity) {
+      const { user_id, org_id, organization_name, principal_type } = bootstrap;
+      result.identity = { user_id, org_id, organization_name, principal_type };
+    }
+    return result;
   }
 
   // Bootstrap unreachable -- fail explicitly.

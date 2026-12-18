@@ -71,5 +71,11 @@ export async function deployBuiltConnector(
       );
     }
   }
-  return { status: 'prepared', artifact_lock_sha256: built.lockSha256, container: options.name };
+  return {
+    status: 'prepared',
+    deployment_status: 'prepared',
+    registration_status: 'not_checked',
+    artifact_lock_sha256: built.lockSha256,
+    container: options.name,
+  };
 }

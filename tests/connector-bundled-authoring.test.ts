@@ -5,6 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../src/lib/connector-authoring-bundle.js', () => ({
   readConnectorAuthoringBundle: vi.fn(),
 }));
+vi.mock('../src/lib/connector-authoring-prerequisites.js', () => ({
+  discoverConnectorAuthoringPrerequisites: vi.fn(),
+}));
 vi.mock('../src/lib/connector-bootstrap.js', () => ({ bootstrapConnectorToolchain: vi.fn() }));
 vi.mock('../src/lib/connector-environment.js', async (original) => ({
   ...(await original<typeof import('../src/lib/connector-environment.js')>()),
@@ -23,6 +26,7 @@ vi.mock('../src/lib/connector-toolchain.js', async (original) => ({
   runConnectorToolchain: vi.fn(),
 }));
 import { readConnectorAuthoringBundle } from '../src/lib/connector-authoring-bundle.js';
+import { discoverConnectorAuthoringPrerequisites } from '../src/lib/connector-authoring-prerequisites.js';
 import { bootstrapConnectorToolchain } from '../src/lib/connector-bootstrap.js';
 import {
   prepareConnectorProjectEnvironment,
@@ -30,7 +34,7 @@ import {
 } from '../src/lib/connector-environment.js';
 import { initializeLockedConnectorProject } from '../src/lib/connector-init.js';
 import { upgradeConnectorRuntimeLocks } from '../src/lib/connector-lock.js';
-import { runConnectorToolchain } from '../src/lib/connector-toolchain.js';
+import { runConnectorToolchain, ToolchainTransportError } from '../src/lib/connector-toolchain.js';
 import { registerBundledConnectorAuthoringCommands } from '../src/commands/connector-bundled-authoring.js';
 
 const assets = '/cli-owned/assets',
@@ -99,6 +103,7 @@ afterEach(() => {
 });
 function program() {
   const root = new Command().exitOverride().option('--json');
+  root.configureOutput({ writeErr: () => {} });
   registerBundledConnectorAuthoringCommands(root.command('connectors'), assets, {
     cacheDir,
     timeoutMs: 7000,
@@ -111,6 +116,61 @@ const parse = (args: string[]) =>
 it('does not read or provision anything during registration', () => {
   program();
   expect(readConnectorAuthoringBundle).not.toHaveBeenCalled();
+  expect(bootstrapConnectorToolchain).not.toHaveBeenCalled();
+});
+
+it('reports the installed tools for default init without provisioning or a project', async () => {
+  vi.mocked(discoverConnectorAuthoringPrerequisites).mockResolvedValueOnce({
+    uvExecutable: '/local/bin/uv',
+    uvVersion: '0.13.2',
+    python: { executable: '/local/bin/python', version: [3, 14, 3], implementation: 'cpython' },
+  });
+  await program().parseAsync(['connectors', 'doctor', '--prerequisites', '--json'], {
+    from: 'user',
+  });
+  const range = `${bundle.requiresPython},${bundle.projectRequiresPython}`;
+  expect(readConnectorAuthoringBundle).toHaveBeenCalledExactlyOnceWith(assets);
+  expect(discoverConnectorAuthoringPrerequisites).toHaveBeenCalledExactlyOnceWith(range, {
+    signal: expect.any(AbortSignal),
+    timeoutMs: 7000,
+  });
+  expect(JSON.parse(log.mock.calls[0][0] as string)).toEqual({
+    ready: true,
+    requires_python: range,
+    python_version: '3.14.3',
+    uv_version: '0.13.2',
+  });
+  expect(bootstrapConnectorToolchain).not.toHaveBeenCalled();
+  expect(runConnectorToolchain).not.toHaveBeenCalled();
+  expect(prepareConnectorProjectEnvironment).not.toHaveBeenCalled();
+  expect(process.exitCode).toBeUndefined();
+});
+
+it.each(['No compatible Python was selected', 'uv is missing'])(
+  'blocks scaffold readiness when %s',
+  async (reason) => {
+    vi.mocked(discoverConnectorAuthoringPrerequisites).mockRejectedValueOnce(
+      new ToolchainTransportError('UNAVAILABLE', reason),
+    );
+    await parse(['doctor', '--prerequisites']);
+    const output = JSON.parse(log.mock.calls[0][0] as string);
+    expect(output.error.code).toBe('UNAVAILABLE');
+    expect(output.error.message).toContain('Cannot scaffold');
+    expect(output.error.message).toContain(bundle.requiresPython);
+    expect(output.error.message).toContain(reason);
+    expect(output.ready).toBeUndefined();
+    expect(bootstrapConnectorToolchain).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  },
+);
+
+it('rejects applying default scaffold readiness to a selected project', async () => {
+  await expect(
+    program().parseAsync(['connectors', 'doctor', '--prerequisites', '--project', project], {
+      from: 'user',
+    }),
+  ).rejects.toThrow(/cannot be used with/);
+  expect(discoverConnectorAuthoringPrerequisites).not.toHaveBeenCalled();
   expect(bootstrapConnectorToolchain).not.toHaveBeenCalled();
 });
 

@@ -49,6 +49,7 @@ export interface ContainerDetails {
   status: ContainerStatus;
   image: string | null;
   imageId: string | null;
+  startedAt?: string;
 }
 
 export const AGENT_DATA_VOLUME_LABEL = 'io.supaflow.agent.data';
@@ -91,14 +92,15 @@ export async function getContainerStatus(run: ExecRunner, name: string): Promise
     const { stdout } = await run('docker', [
       'inspect',
       '--format',
-      '{{.State.Status}} {{.Config.Image}} {{.Image}}',
+      '{{.State.Status}} {{.Config.Image}} {{.Image}} {{.State.StartedAt}}',
       name,
     ]);
-    const [state, image, imageId] = stdout.trim().split(/\s+/, 3);
+    const [state, image, imageId, startedAt] = stdout.trim().split(/\s+/, 4);
     return {
       status: state === 'running' ? 'running' : 'exited',
       image: image ?? null,
       imageId: imageId ?? null,
+      startedAt,
     };
   } catch (err) {
     if (isNotFound(err)) return { status: 'missing', image: null, imageId: null };
@@ -260,7 +262,7 @@ export async function containerIdentifier(run: ExecRunner, name: string): Promis
 }
 
 export type VolumeIdentity =
-  | { kind: 'identity'; instanceIdentifier: string; agentId: string | null }
+  | { kind: 'identity'; instanceIdentifier: string; agentId: string | null; tenantId: string }
   | { kind: 'missing' }
   | { kind: 'corrupt'; reason: string };
 
@@ -269,12 +271,12 @@ export type VolumeIdentity =
  * starting the agent. The three outcomes matter to the caller in
  * different ways and must not be conflated:
  *
- * - 'missing'  -- identity.json confirmed absent: the volume is empty or
- *   leftover, and fresh enrollment is correct.
+ * - 'missing'  -- identity.json confirmed absent. An interrupted enrollment
+ *   may already have written its keystore, so this does not prove emptiness.
  * - 'corrupt'  -- identity.json exists but is unreadable/incomplete: the
  *   agent itself would fail closed on it, and enrolling fresh would waste
  *   a token on a container that resumes nothing. The caller should stop
- *   and point at recovery (remove --purge).
+ *   and preserve the volume for recovery.
  * - execution failures (daemon down, image pull failure, permissions)
  *   PROPAGATE: treating them as an empty volume would mint a token while
  *   the attached volume still holds a valid identity -- the agent then
@@ -297,8 +299,10 @@ export async function readVolumeIdentity(
     args.push(
       '--entrypoint',
       'cat',
-      '-v',
-      `${volume}:/data:ro`,
+      '--network=none',
+      '--read-only',
+      '--mount',
+      `type=volume,source=${volume},target=/data,readonly,volume-nocopy`,
       image,
       '/data/identity.json',
     );
@@ -337,6 +341,7 @@ export async function readVolumeIdentity(
       kind: 'identity',
       instanceIdentifier: parsed.instance_identifier as string,
       agentId: typeof parsed.agent_id === 'string' ? parsed.agent_id : null,
+      tenantId: parsed.tenant_id as string,
     };
   } catch {
     return { kind: 'corrupt', reason: 'identity.json is not valid JSON' };
@@ -473,7 +478,7 @@ export async function buildPreflight(
         ? {
             name: `volume ${opts.volume}`,
             status: 'ok',
-            detail: 'exists; agent identity will be resumed (use "agent remove --purge" first to enroll fresh)',
+            detail: 'exists. A retained identity will be reused. Choose an unused --name for fresh enrollment.',
           }
         : { name: `volume ${opts.volume}`, status: 'ok', detail: 'will be created; holds the agent identity and connector data' },
     );
