@@ -582,6 +582,29 @@ describe('2026-07-28 enrollment round trips', () => {
   });
 });
 
+it('counts and previews selectable pipeline objects before truncating the local MCP plan', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'object-preview-'));
+  const client = new Client({ name: 'object-preview', version: '1' });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [DIST, 'mcp'],
+      env: { SUPAFLOW_CLI_ENTRY: STUB, SUPAFLOW_MCP_PLAN_DIR: directory },
+    }));
+    const plan = await client.callTool({
+      name: 'pipelines_prepare_create',
+      arguments: { source: 'source', project: 'project-1', object_preview_limit: 1 },
+    });
+    expect(plan.structuredContent).toMatchObject({
+      object_count: 2, objects_preview: ['public.fixable'], objects_truncated: true,
+      warnings: [expect.stringContaining('2 permanently unavailable')],
+    });
+  } finally {
+    await client.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 describe('CLI and stdio MCP read parity', () => {
   const client = new Client({ name: 'read-parity', version: '1' });
   const env = {
@@ -628,6 +651,32 @@ describe('CLI and stdio MCP read parity', () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  it.each([false, true])('lists saved and selectable objects with --all and with_fields=%s', async (withFields) => {
+    const rows = await read(
+      'pipelines_schema_list',
+      { identifier: 'orders', all: true, with_fields: withFields },
+      ['pipelines', 'schema', 'list', 'orders', '--all', ...(withFields ? ['--with-fields'] : [])],
+    );
+    expect(rows).toStrictEqual(['deleted', 'fixable', 'full_sync'].map(name => ({
+      fully_qualified_name: 'schema.' + name,
+      selected: name === 'deleted',
+      ...(withFields ? { fields: [] } : {}),
+    })));
+  });
+
+  it('rejects a direct add of an unsupported object through CLI and MCP', async () => {
+    const object = 'schema.unsupported';
+    const cli = spawnSync(process.execPath, [DIST, 'pipelines', 'schema', 'add', 'orders', object, '--json'],
+      { env, encoding: 'utf8' });
+    expect(cli.status).toBe(1);
+    const failure = JSON.parse(cli.stdout);
+    expect(failure.error.code).toBe('INVALID_INPUT');
+    expect(failure.error.message).toContain(object);
+    const reply = await client.callTool({ name: 'pipelines_schema_add', arguments: { identifier: 'orders', object } });
+    expect(reply.isError).toBe(true);
+    expect(JSON.parse((reply.content as { text: string }[])[0].text)).toStrictEqual(failure);
   });
 
   it.each([
