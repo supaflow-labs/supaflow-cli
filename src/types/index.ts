@@ -21,6 +21,8 @@ export interface BootstrapResponse {
   region: string;
   org_id: string | null;
   user_id: string;
+  principal_type?: 'user' | 'organization_api_key';
+  organization_name?: string | null;
   org_role: string | null;
   expires_at: string;
   ttl_seconds: number;

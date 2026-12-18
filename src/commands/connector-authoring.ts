@@ -11,6 +11,7 @@ import {
   type ConnectorAgentTarget,
 } from '../lib/connector-toolchain.js';
 import { VERSION } from '../version.js';
+import { discoverConnectorAuthoringPrerequisites } from '../lib/connector-authoring-prerequisites.js';
 import { ConnectorProjectPreparationError } from '../lib/connector-environment.js';
 import {
   buildVersionedConnectorArtifact,
@@ -89,18 +90,17 @@ function doctorText(report: AuthoringDiagnostics): string {
   );
 }
 
-/**
- * Inactive registration: the shipped connectors command does not call this yet.
- * Bootstrap owns exact package selection/acquisition and environment readiness.
- */
+/** Bootstrap owns package selection and acquisition. The prerequisite check must precede it. */
 export function registerConnectorAuthoringCommands(
   connectors: Command,
   bootstrap: ConnectorAuthoringBootstrap,
   transport: { timeoutMs?: number } = {},
+  defaultInitPython?: () => Promise<string>,
 ): void {
   const action = (operation: Operation) => async (_options: unknown, command: Command) => {
     const options = command.optsWithGlobals();
     const controller = new AbortController();
+    let requiredPython: string | undefined;
     let cancellationExit = 130;
     const interrupt = () => controller.abort();
     const terminate = () => {
@@ -110,6 +110,25 @@ export function registerConnectorAuthoringCommands(
     process.on('SIGINT', interrupt);
     process.on('SIGTERM', terminate);
     try {
+      if (operation === 'doctor' && options.prerequisites && defaultInitPython) {
+        requiredPython = await defaultInitPython();
+        const { python, uvVersion } = await discoverConnectorAuthoringPrerequisites(
+          requiredPython,
+          { signal: controller.signal, timeoutMs: transport.timeoutMs },
+        );
+        const version = python.version.join('.');
+        printOutput(
+          options.json
+            ? formatGetJson({
+                ready: true,
+                requires_python: requiredPython,
+                python_version: version,
+                uv_version: uvVersion,
+              })
+            : `Scaffold prerequisites satisfied with uv ${uvVersion} and Python ${version} (${requiredPython}).`,
+        );
+        return;
+      }
       const projectDir = resolve(options.project ?? process.cwd());
       if (
         operation === 'artifact.build' &&
@@ -228,6 +247,10 @@ export function registerConnectorAuthoringCommands(
     }
 
     function failure(code: string, message: string, checks?: ContractCheck[]): void {
+      if (options.prerequisites && code !== 'CANCELLED') {
+        const requirement = requiredPython ? ` Requires Python ${requiredPython}.` : '';
+        message = `Cannot scaffold.${requirement} ${message}`;
+      }
       if (options.json) printOutput(JSON.stringify({ error: { code, message, checks } }));
       else console.error(checks ? checksText(checks) : `Error: ${message}`);
       process.exitCode = code === 'CANCELLED' ? cancellationExit : 1;
@@ -254,10 +277,18 @@ export function registerConnectorAuthoringCommands(
         .conflicts('live'),
     )
     .option('--live', 'Explicitly include live integration tests');
-  configure(
+  const doctor = configure(
     connectors.command('doctor').description('Report local authoring diagnostics'),
     'doctor',
   );
+  if (defaultInitPython) {
+    doctor.addOption(
+      new Option(
+        '--prerequisites',
+        'Check uv and Python offline for a new connector with default settings',
+      ).conflicts('project'),
+    );
+  }
   configure(
     connectors.command('build').description('Build or rebuild dist/<artifact>/<version>'),
     'artifact.build',

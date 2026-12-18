@@ -29,7 +29,7 @@ import {
   CallToolRequestSchema,
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -37,6 +37,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { VERSION } from '../version.js';
+import { enrollmentQuestion } from '../commands/agents.js';
 import { isSchemaObjectUnavailable } from '../lib/schema-availability.js';
 import { parseKeylessObjectHandling } from '../lib/pipeline-config.js';
 import { CONTRACT_SUITES } from '../lib/connector-toolchain.js';
@@ -506,6 +507,10 @@ const authoringProjectProperties = {
 };
 function authoringArgv(command: string[], args: ToolArgs) {
   const argv = ['connectors', ...command];
+  if (args.prerequisites) {
+    if (args.project_dir) throw new Error('The prerequisite check is independent of a project.');
+    argv.push('--prerequisites');
+  }
   opt(argv, '--project', args.project_dir);
   bool(argv, '--offline', args.offline);
   return argv;
@@ -569,7 +574,7 @@ const AUTHORING_TOOLS: ToolSpec[] = [
       ],
       [
         'doctor',
-        'Report local authoring and runtime compatibility declarations without creating the project .venv. This is not deployment approval.',
+        'Set prerequisites=true before scaffolding to check installed Python and uv offline without a project or installation. Otherwise report project authoring and runtime compatibility.',
       ],
       [
         'manifest_check',
@@ -588,7 +593,10 @@ const AUTHORING_TOOLS: ToolSpec[] = [
     timeoutMs: 300000,
     inputSchema: {
       type: 'object',
-      properties: authoringProjectProperties,
+      properties: name === 'doctor' ? {
+        ...authoringProjectProperties,
+        prerequisites: { type: 'boolean', description: 'Check the default scaffold prerequisites only. Omit project_dir.' },
+      } : authoringProjectProperties,
       additionalProperties: false,
     },
     build: (args: ToolArgs) => authoringArgv(name.split('_'), args),
@@ -709,9 +717,14 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'auth_status',
     description:
-      'Show configured CLI authentication (OAuth or API key), method/source, and active workspace without credentials. Verify remote access with workspaces_list. If unauthenticated, have the user run supaflow auth login in their own terminal for browser OAuth; API keys remain optional for headless use.',
+      'Show local CLI authentication method, source and workspace without credentials. Set verify=true to verify the principal, organization name and ID, app URL and workspace access with Supaflow. If unauthenticated, have the user run supaflow auth login in their own terminal.',
     readOnly: true,
-    build: () => ['auth', 'status'],
+    inputSchema: {
+      type: 'object',
+      properties: { verify: { type: 'boolean', description: 'Verify remotely (default false).' } },
+      additionalProperties: false,
+    },
+    build: (a) => a.verify ? ['auth', 'status', '--verify'] : ['auth', 'status'],
   },
   {
     name: 'workspaces_list',
@@ -968,7 +981,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'agent_start',
     description:
-      'Start (or enroll) a local Docker agent. Preflights docker binary/daemon/disk/image, resumes an existing container or identity volume when present, otherwise enrolls a fresh agent via a registration token (requires organization-admin access via OAuth or API key). Pass approve=true to authorize it to run jobs; default leaves it pending on the agents page.',
+      'Start a Docker agent after reviewing agent_status and receiving separate confirmation. A changed plan requires new consent. Enrollment requires organization-admin access and an interactive confirmation. Resume waits for a fresh registration or heartbeat. Success includes verified status. Use this result directly without another agent_status call. Report agent_registration_status separately from approval_granted_by_request and use can_receive_jobs and reason for eligibility. On failure preserve the volume and never retry through another interface.',
     write: true,
     timeoutMs: 420000,
     inputSchema: {
@@ -976,7 +989,11 @@ export const TOOLS: ToolSpec[] = [
       properties: {
         name: {
           type: 'string',
-          description: 'Container name (default supaflow-agent; volume becomes <name>-data).',
+          description: 'Container name (required for enrollment, otherwise defaults to supaflow-agent).',
+        },
+        enroll: {
+          type: 'boolean',
+          description: 'Request an interactive name check only after the user confirms the reviewed unused target. Omit for resume.',
         },
         image: {
           type: 'string',
@@ -988,15 +1005,16 @@ export const TOOLS: ToolSpec[] = [
         },
         approve: {
           type: 'boolean',
-          description: 'true approves after registration; false (or omitted) leaves it pending.',
+          description: 'Only true authorizes new job routing. False leaves a new agent pending and preserves any existing approval.',
         },
-        timeout: { type: 'number', description: 'Registration wait in seconds (default 180).' },
+        timeout: { type: 'number', description: 'Registration or recovery wait in seconds (default 180).' },
       },
       additionalProperties: false,
     },
     build: (a) => {
       const argv = ['agent', 'start'];
       opt(argv, '--name', a.name);
+      bool(argv, '--enroll', a.enroll);
       opt(argv, '--image', a.image);
       opt(argv, '--api-url', a.api_url);
       if (a.approve === true) argv.push('--approve');
@@ -1065,18 +1083,20 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'agent_status',
     description:
-      'Local Docker agent status: container state joined with the agent record (lifecycle_status, connectivity_status, last_heartbeat_at).',
+      'Inspect workspace, container and identity before confirmation. A missing container can retain approval. Report agent_registration_status separately from connectivity_status. Use can_receive_jobs and reason for current eligibility. Null means unknown. A successful agent_start already includes this status. Use check_purge for a read-only retirement check.',
     readOnly: true,
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string', description: 'Container name (default supaflow-agent).' },
+        check_purge: { type: 'boolean', description: 'Check deactivation and encryption dependencies without removing anything.' },
       },
       additionalProperties: false,
     },
     build: (a) => {
       const argv = ['agent', 'status'];
       opt(argv, '--name', a.name);
+      bool(argv, '--check-purge', a.check_purge);
       return argv;
     },
   },
@@ -1103,20 +1123,26 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'agent_remove',
     description:
-      'Remove the local Docker agent container. The skill must get explicit user confirmation before this tool call; MCP approval alone is not the workflow confirmation. purge=true ADDITIONALLY deletes the identity volume -- warn the user this is identity-losing: the next agent_start enrolls a brand-new agent needing re-approval, and the old agent record must be deactivated on the agents page.',
+      'Force-remove the named container after explicit user confirmation of the plan. MCP approval alone is insufficient. Keep the volume by default. Purge permanently deletes its identity and requires a successful agent_status check_purge, explicit confirmation of identity loss and the deactivated agent ID. A fresh agent needs approval.',
     destructive: true,
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Container name (default supaflow-agent).' },
+        name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]*$', description: 'Target container name.' },
+        confirm_name: { type: 'string', description: 'Repeat the exact target name after the user confirms removal.' },
         purge: { type: 'boolean', description: 'Also delete the identity volume.' },
+        confirm_agent_id: { type: 'string', format: 'uuid', description: 'For purge only, the agent ID the user confirmed.' },
       },
+      required: ['name', 'confirm_name'],
       additionalProperties: false,
     },
     build: (a) => {
-      const argv = ['agent', 'remove', '--yes'];
-      opt(argv, '--name', a.name);
+      if (a.confirm_name !== a.name) throw new Error('confirm_name must match the target container name.');
+      if (a.purge && !a.confirm_agent_id) throw new Error('Purge requires confirm_agent_id.');
+      if (!a.purge && a.confirm_agent_id) throw new Error('confirm_agent_id is only valid for purge.');
+      const argv = ['agent', 'remove', '--yes', '--name', S(a.name)];
       bool(argv, '--purge', a.purge);
+      opt(argv, '--confirm-agent-id', a.confirm_agent_id);
       return argv;
     },
   },
@@ -1798,8 +1824,95 @@ async function execSupaflowArgvRaw(argv: string[], timeoutMs = 60000): Promise<s
   return `${stdout}${stdout.endsWith('\n') ? '' : '\n'}${stderr}`;
 }
 
-async function runSupaflow(spec: ToolSpec, args: ToolArgs) {
+async function confirmEnrollment(server: Server, args: ToolArgs, signal: AbortSignal) {
+  const name = args.name;
+  if (!name) throw new Error('Fresh enrollment requires an explicit container name.');
+  if (!server.getClientCapabilities()?.elicitation?.form) {
+    throw new Error('Enrollment requires a client with interactive confirmation. Stop here. The user can enroll in their own terminal.');
+  }
+  const status = parseCliJson(
+    await execSupaflowArgv(buildSupaflowArgv('agent_status', { name })),
+    'agent status',
+  );
+  if (status.container !== name || status.container_status !== 'missing' ||
+      status.identity_volume_exists !== false || status.identity_state !== 'absent' ||
+      typeof status.workspace_id !== 'string' || !status.workspace_id) {
+    throw new Error('Cannot verify an unused enrollment target. Review agent_status before continuing.');
+  }
+  const question = enrollmentQuestion(name, status.workspace_id, args.image, args.api_url, args.approve);
+  const result = await server.elicitInput({
+    mode: 'form',
+    message: `${question} Type the container name to confirm.`,
+    requestedSchema: {
+      type: 'object',
+      properties: { container: { type: 'string', title: 'Container name' } },
+      required: ['container'],
+    },
+  }, { signal });
+  if (signal.aborted || result.action !== 'accept' || result.content?.container !== name) {
+    throw new Error(
+      'Enrollment was not confirmed. This request created no identity and changed no approval. ' +
+      'Agent registration status: not_checked. Existing registration and routing are unknown. Stop without retrying.',
+    );
+  }
+  return { workspace: status.workspace_id, decision: { type: 'confirm-enrollment', question, container: name } };
+}
+
+// Only a completed client form gets an IPC channel to the CLI. Keep consent
+// out of tool arguments, shell flags, environment variables and stdin.
+function execEnrollment(
+  argv: string[],
+  confirmation: Awaited<ReturnType<typeof confirmEnrollment>>,
+  signal: AbortSignal,
+  timeout = 60000,
+): Promise<string> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [
+      CLI_ENTRY, ...CHILD_OVERRIDE_ARGV, ...argv, '--workspace', confirmation.workspace,
+    ], {
+      env: { ...process.env, ...CHILD_OVERRIDE_ENV },
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      timeout,
+      signal,
+    });
+    let failure: Error | undefined;
+    let bytes = 0;
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    const fail = (error: Error) => {
+      failure ??= error;
+      if (!child.killed) child.kill();
+    };
+    for (const [stream, chunks] of [[child.stdout, stdout], [child.stderr, stderr]] as const) {
+      if (!stream) continue;
+      stream.on('error', fail);
+      stream.on('data', (chunk: Buffer) => {
+        if (failure) return;
+        bytes += chunk.length;
+        if (bytes > 32 * 1024 * 1024) return fail(new Error('Enrollment output exceeded its limit.'));
+        chunks.push(chunk);
+      });
+    }
+    child.on('error', fail);
+    child.once('close', (code) => {
+      if (failure) return reject(failure);
+      const output = Buffer.concat(stdout).toString();
+      if (code === 0) return resolve(output);
+      reject(new Error(output.trim() || Buffer.concat(stderr).toString().trim() || 'Enrollment failed. Check agent_status before continuing.'));
+    });
+    child.once('spawn', () => {
+      if (!signal.aborted) child.send(confirmation.decision, (error) => { if (error) fail(error); });
+    });
+  });
+}
+
+async function runSupaflow(spec: ToolSpec, args: ToolArgs, server: Server, signal: AbortSignal) {
   const argv = buildSupaflowArgv(spec.name, args);
+  if (spec.name === 'agent_start' && args.enroll === true) {
+    const confirmation = await confirmEnrollment(server, args, signal);
+    return execEnrollment(argv, confirmation, signal, spec.timeoutMs);
+  }
   if (spec.json === false) return execSupaflowArgvRaw(argv, spec.timeoutMs || 60000);
   return execSupaflowArgv(
     argv,
@@ -2056,7 +2169,7 @@ export function createServer() {
     tools: listToolDefinitions(),
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (req): Promise<CallToolResult> => {
+  server.setRequestHandler(CallToolRequestSchema, async (req, extra): Promise<CallToolResult> => {
     const { name, arguments: args = {} } = req.params;
     const spec = BY_NAME.get(name);
     if (!spec) {
@@ -2067,7 +2180,7 @@ export function createServer() {
         validateToolInput(spec, args);
         return await spec.handler(args);
       }
-      const out = await runSupaflow(spec, args);
+      const out = await runSupaflow(spec, args, server, extra.signal);
       return { content: [{ type: 'text', text: out || '(no output)' }] };
     } catch (err) {
       // CLI errors emit {"error":{code,message}} on stdout with a non-zero exit.

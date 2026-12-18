@@ -108,7 +108,9 @@ describe('buildPreflight', () => {
     });
     const { checks, state } = await buildPreflight(run, NAMES);
     expect(state.volumeExists).toBe(true);
-    expect(checks.find((c) => c.name.startsWith('volume'))?.detail).toContain('remove --purge');
+    const detail = checks.find((c) => c.name.startsWith('volume'))?.detail;
+    expect(detail).toContain('unused --name');
+    expect(detail).not.toContain('--purge');
   });
 });
 
@@ -170,12 +172,13 @@ describe('agent data volume lifecycle', () => {
 describe('getContainerStatus parsing', () => {
   it('parses running state and image', async () => {
     const run = scriptedRunner({
-      'docker inspect --format': 'running supaflow/supaflow-agent:latest sha256:abc123\n',
+      'docker inspect --format': 'running supaflow/supaflow-agent:latest sha256:abc123 2026-12-17T12:00:00.123456789Z\n',
     });
     expect(await getContainerStatus(run, 'supaflow-agent')).toEqual({
       status: 'running',
       image: 'supaflow/supaflow-agent:latest',
       imageId: 'sha256:abc123',
+      startedAt: '2026-12-17T12:00:00.123456789Z',
     });
   });
 
@@ -223,6 +226,7 @@ describe('readVolumeIdentity', () => {
       kind: 'identity',
       instanceIdentifier: 'supaflow-agent-3fa2b1',
       agentId: null,
+      tenantId: FULL_IDENTITY.tenant_id,
     });
     expect(
       await read({
@@ -232,6 +236,7 @@ describe('readVolumeIdentity', () => {
       kind: 'identity',
       instanceIdentifier: 'supaflow-agent-3fa2b1',
       agentId: '80f7eb5b-7710-4c52-89a2-7846476e1134',
+      tenantId: FULL_IDENTITY.tenant_id,
     });
   });
 
@@ -239,7 +244,7 @@ describe('readVolumeIdentity', () => {
   // /data/identity.json -- into err.message. Fixtures model that real
   // shape so the classifier cannot pass by matching the command echo.
   const PROBE_CMD =
-    'Command failed: docker run --rm --entrypoint cat -v supaflow-agent-data:/data:ro supaflow/supaflow-agent:latest /data/identity.json';
+    'Command failed: docker run --rm --entrypoint cat --network=none --read-only --mount type=volume,source=supaflow-agent-data,target=/data,readonly,volume-nocopy supaflow/supaflow-agent:latest /data/identity.json';
 
   it('reports missing only for cat not-found about identity.json in stderr with exit code 1', async () => {
     expect(

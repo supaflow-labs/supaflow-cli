@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ElicitRequestSchema, type ElicitResult } from '@modelcontextprotocol/sdk/types.js';
 import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import hostedDestructive from './fixtures/hosted-destructive-tools.json';
@@ -234,6 +237,187 @@ describe('supaflow mcp stdio', () => {
   }, 10000);
 });
 
+describe('stdio MCP enrollment and recovery', () => {
+  const client = new Client(
+    { name: 'interactive-client', version: '1' },
+    { capabilities: { elicitation: { form: {} } } },
+  );
+  const prompts: string[] = [];
+  let response: ElicitResult;
+  let agentLog: string;
+  beforeAll(async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'supaflow-mcp-agent-'));
+    agentLog = path.join(directory, 'calls.jsonl');
+    client.setRequestHandler(ElicitRequestSchema, (req) => {
+      prompts.push(req.params.message);
+      return response;
+    });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [DIST, 'mcp'],
+      env: { SUPAFLOW_CLI_ENTRY: STUB, SUPAFLOW_TEST_AGENT_LOG: agentLog },
+    }));
+    return () => rmSync(directory, { recursive: true, force: true });
+  });
+  afterAll(() => client.close());
+
+  const enroll = (name: string, approve = false) =>
+    client.callTool({ name: 'agent_start', arguments: { name, enroll: true, approve } });
+  const agentCalls = () => readFileSync(agentLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+
+  it('advertises job eligibility and avoids a redundant status check after start', async () => {
+    const { tools } = await client.listTools();
+    const start = tools.find((tool) => tool.name === 'agent_start');
+    const status = tools.find((tool) => tool.name === 'agent_status');
+    expect(start?.description).toMatch(/verified/i);
+    expect(start?.description).toContain('can_receive_jobs');
+    expect(status?.description).toContain('can_receive_jobs');
+    expect(start?.description).not.toMatch(/(?:^|\. )(?:check|call|run) agent_status after success/i);
+  });
+
+  it('rejects a retained volume before prompting', async () => {
+    const count = prompts.length;
+    expect((await enroll('retained')).isError).toBe(true);
+    expect(prompts).toHaveLength(count);
+  });
+
+  it.each([
+    ['expired', { error: { code: 'API_ERROR', message: 'Agent recovery could not be verified' } }],
+    ['retained', {
+      mode: 'resumed_from_volume',
+      workspace_id: 'ws_test',
+      container: 'retained',
+      container_status: 'running',
+      volume: 'retained-data',
+      identity_volume_exists: true,
+      identity_state: 'retained',
+      agent_id: 'original',
+      agent_registration_status: 'approved',
+      approval_granted_by_request: false,
+      connectivity_status: 'connected',
+      last_heartbeat_at: '2026-12-17T00:00:00Z',
+      can_receive_jobs: true,
+      reason: null,
+    }],
+  ] as const)('reports %s recovery in a single CLI call without a second status check', async (name, expected) => {
+    writeFileSync(agentLog, '');
+    const count = prompts.length;
+    const reply = await client.callTool({ name: 'agent_start', arguments: { name, timeout: 45 } });
+    expect(reply.isError ?? false).toBe('error' in expected);
+    const content = reply.content as Array<{ text: string }>;
+    expect(JSON.parse(content[0].text)).toEqual(expected);
+    expect(prompts).toHaveLength(count);
+    expect(agentCalls()).toEqual([['agent', 'start', '--name', name, '--no-approve', '--timeout', '45', '--json']]);
+  });
+
+  it('preserves existing approval while reporting a disconnected agent cannot receive jobs', async () => {
+    const reply = await client.callTool({ name: 'agent_status', arguments: { name: 'disconnected' } });
+    expect(reply.isError).not.toBe(true);
+    const content = reply.content as Array<{ text: string }>;
+    const status = JSON.parse(content[0].text);
+    expect(status).toMatchObject({
+      container_status: 'running',
+      connectivity_status: 'disconnected',
+      agent_registration_status: 'approved',
+      can_receive_jobs: false,
+      reason: 'Agent is disconnected.',
+    });
+    expect(status).not.toHaveProperty('approval_granted_by_request');
+  });
+
+  it('discloses the selected image and API host without URL credentials or query data', async () => {
+    response = { action: 'cancel' };
+    const result = await client.callTool({
+      name: 'agent_start',
+      arguments: {
+        name: 'west', enroll: true, image: 'example/agent:custom',
+        api_url: 'https://placeholder@dev.example.invalid/path?tag=private-query',
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(prompts.at(-1)).toContain('example/agent:custom');
+    expect(prompts.at(-1)).toContain('https://dev.example.invalid');
+    expect(prompts.at(-1)).not.toMatch(/placeholder|private-query/);
+  });
+
+  it.each([
+    { action: 'decline' },
+    { action: 'cancel' },
+    { action: 'accept', content: { container: 'east' } },
+  ] as const)('stops when the client does not confirm the exact name ($action)', async (answer) => {
+    writeFileSync(agentLog, '');
+    const count = prompts.length;
+    response = answer;
+    const denied = await enroll('west');
+    expect(denied.isError).toBe(true);
+    expect(denied.content).toContainEqual(expect.objectContaining({
+      text: expect.stringMatching(/created no identity.*registration status: not_checked.*unknown.*without retrying/i),
+    }));
+    expect(prompts).toHaveLength(count + 1);
+    expect(agentCalls()).toEqual([['agent', 'status', '--name', 'west', '--json']]);
+  });
+
+  it('requires a fresh confirmation after a change of target', async () => {
+    response = { action: 'accept', content: { container: 'west' } };
+    expect((await enroll('west')).isError).not.toBe(true);
+    writeFileSync(agentLog, '');
+    const count = prompts.length;
+    expect((await enroll('east')).isError).toBe(true);
+    expect(prompts).toHaveLength(count + 1);
+    expect(prompts.at(-1)).toContain('east-data');
+    expect(agentCalls()).toEqual([['agent', 'status', '--name', 'east', '--json']]);
+  });
+
+  it('preserves a CLI conflict after client confirmation and does not retry', async () => {
+    writeFileSync(agentLog, '');
+    response = { action: 'accept', content: { container: 'raced' } };
+    const result = await enroll('raced');
+    expect(result.isError).toBe(true);
+    const content = result.content as Array<{ text: string }>;
+    expect(JSON.parse(content[0].text)).toEqual({
+      error: { code: 'CONFLICT', message: 'Enrollment target changed.' },
+    });
+    expect(agentCalls().filter((call) => Array.isArray(call) && call.includes('start'))).toHaveLength(1);
+  });
+
+  it.each([false, true])('binds the operator decision to workspace and routing (approve=%s)', async (approve) => {
+    writeFileSync(agentLog, '');
+    response = { action: 'accept', content: { container: 'west' } };
+    const result = await enroll('west', approve);
+    expect(result.isError).not.toBe(true);
+    const message = prompts.at(-1);
+    expect(message).toContain('west-data');
+    expect(message).toContain('ws_test');
+    expect(message).toMatch(approve ? /run jobs immediately/ : /pending/);
+    const content = result.content as Array<{ text: string }>;
+    expect(JSON.parse(content[0].text)).toEqual({
+      mode: 'enrolled',
+      workspace_id: 'ws_test',
+      container: 'west',
+      container_status: 'running',
+      volume: 'west-data',
+      identity_volume_exists: true,
+      identity_state: 'retained',
+      agent_id: 'new',
+      agent_registration_status: approve ? 'approved' : 'pending_approval',
+      approval_granted_by_request: approve,
+      connectivity_status: 'connecting',
+      last_heartbeat_at: null,
+      can_receive_jobs: false,
+      reason: approve ? 'Agent is connecting.' : 'Agent is awaiting approval.',
+    });
+    expect(agentCalls()).toEqual([
+      ['agent', 'status', '--name', 'west', '--json'],
+      ['agent', 'start', '--name', 'west', '--enroll', approve ? '--approve' : '--no-approve',
+        '--json', '--workspace', 'ws_test'],
+      {
+        type: 'confirm-enrollment', container: 'west',
+        question: message?.replace(/ Type the container name to confirm\.$/, ''),
+      },
+    ]);
+  });
+});
+
 describe('stdio MCP input boundary', () => {
   const client = new Client({ name: 'validation-test', version: '1' });
   beforeAll(async () => {
@@ -248,6 +432,20 @@ describe('stdio MCP input boundary', () => {
   afterAll(() => client.close());
   const project_id = '11111111-1111-4111-8111-111111111111';
   it.each([
+    ['auth_status', { verify: true }, ['auth', 'status', '--verify']],
+    ['auth_status', { verify: false }, ['auth', 'status']],
+    ['agent_start', { name: 'west' }, ['agent', 'start', '--name', 'west', '--no-approve']],
+    ['agent_status', { name: 'west', check_purge: true }, ['agent', 'status', '--name', 'west', '--check-purge']],
+    ['agent_remove', { name: 'west', confirm_name: 'west' }, ['agent', 'remove', '--yes', '--name', 'west']],
+    ['agent_remove', { name: 'west', confirm_name: 'west', purge: true, confirm_agent_id: project_id },
+      ['agent', 'remove', '--yes', '--name', 'west', '--purge', '--confirm-agent-id', project_id]],
+  ] as const)('forwards confirmed %s options to the stub CLI', async (name, args, argv) => {
+    const reply = await client.callTool({ name, arguments: args });
+    expect(reply.isError).not.toBe(true);
+    const content = reply.content as { text: string }[];
+    expect(JSON.parse(content[0].text).argv).toEqual([...argv, '--json']);
+  });
+  it.each([
     ['dbt_run', { project_id, select: 'stg_orders' }, /select.*array/i],
     ['dbt_parse', { project_id, select: ['orders'] }, /additional properties/i],
     ['dbt_list', { project_id, threads: 1 }, /additional properties/i],
@@ -257,6 +455,22 @@ describe('stdio MCP input boundary', () => {
     ['dbt_files_list', { project_id: 'invalid' }, /project_id.*uuid/i],
     ['dbt_run', { project_id, threads: 33 }, /threads.*32/i],
     ['auth_status', { unexpected: true }, /additional properties/i],
+    ['auth_status', { verify: 'false' }, /boolean/i],
+    ['agent_status', { check_purge: 'no' }, /boolean/i],
+    ['agent_status', { name: 'west', can_receive_jobs: true }, /additional properties/i],
+    ['agent_start', { enroll: true }, /explicit container name/i],
+    ['agent_start', { name: 'west', enroll: true }, /interactive confirmation/i],
+    ['agent_start', { name: 'west', confirm_enrollment: 'west' }, /additional properties/i],
+    ['agent_start', { name: 'west', enroll: true, decision: { container: 'west' } }, /additional properties/i],
+    ['agent_start', { name: 'west', approval_granted_by_request: true }, /additional properties/i],
+    ['agent_start', { name: 'west', can_receive_jobs: true }, /additional properties/i],
+    ['agent_start', { name: 'west', agent_registration_status: 'approved' }, /additional properties/i],
+    ['agent_remove', { name: 'west' }, /confirm_name/i],
+    ['agent_remove', { name: 'west', confirm_name: 'east' }, /confirm_name/i],
+    ['agent_remove', { name: 'west', confirm_name: 'west', purge: true }, /confirm_agent_id/i],
+    ['agent_remove', { name: 'west', confirm_name: 'west', confirm_agent_id: project_id }, /only valid for purge/i],
+    ['agent_remove', { name: 'west', confirm_name: 'west', purge: true, confirm_agent_id: 'yes' }, /uuid/i],
+    ['agent_remove', { name: 'west', confirm_name: 'west', purge_ready: true }, /additional properties/i],
     ['pipelines_create_from_plan', {}, /plan_id is required/i],
   ] as const)(
     'rejects invalid %s input before invoking the stub CLI',

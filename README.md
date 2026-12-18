@@ -67,7 +67,19 @@ Existing system agents and OTP enrollment/recovery remain independent. The dashb
 ```bash
 supaflow auth login
 supaflow auth status
+supaflow auth status --verify --json
 ```
+
+Plain status reads local configuration offline. Use `--verify` or local MCP
+`auth_status` with `verify: true` to check the effective credentials with the
+app. The response includes `app_url`, `principal_type`, `organization_id` and
+`organization_name`. A null organization ID means a personal account. An
+organization API key reports its creator in `created_by_user_id` and leaves
+`user_id` null. The server must support identity verification.
+
+`verified: true` identifies the account. Check `workspace_status` separately.
+Only `accessible` confirms the effective workspace ID and returns its current
+name. Other outcomes are `not_selected`, `inaccessible` and `unknown`.
 
 Login opens your browser to sign in and review the requested Supaflow permissions.
 The CLI uses Authorization Code with S256 PKCE and a temporary callback bound to
@@ -229,6 +241,14 @@ the installed wheel against the target. Managed credentials belong to the agent.
 
 ### Local connector checks
 
+Before scaffolding a project, run `supaflow connectors doctor --prerequisites --json`
+or call local MCP `connectors_doctor` with `prerequisites: true`. This checks
+installed uv and Python against the default template and CLI requirements,
+offline and without a project, downloads or login. Require exit code zero and
+`ready: true`. A template can appear in help even when its prerequisites are
+missing. For custom Python requirements the interpreter must also satisfy
+the requested range.
+
 With toolchain and testkit 0.1.1, `supaflow connector test --offline` checks
 the project and its locks, builds and installs the wheel in a temporary directory,
 runs SDK fixture checks there, then runs project pytest from source.
@@ -277,7 +297,7 @@ automatic connector operations when the corresponding hook is present.
 
 | Command | Purpose |
 |---------|---------|
-| `connectors doctor` | Inspect the selected project environment and compatibility. |
+| `connectors doctor` | Inspect a project, or use `--prerequisites` without `--project` to check the host before scaffolding. |
 | `connectors lock` | Create or refresh dependency locks after intentional dependency changes. |
 | `connectors lock --upgrade-runtime` | Explicitly upgrade the selected SDK/runtime. |
 | `connectors manifest generate` | Generate canonical `connector.yaml` from the connector definition. |
@@ -318,9 +338,11 @@ Deploy the built connector to a running compatible local Docker agent:
 supaflow connectors dev deploy --artifact ./dist/supaflow-connector-my-records-python/0.1.0.dev1 --name supaflow-agent
 ```
 
-Deployment uses local Docker access, with no CLI login or database lookup. It
-copies the artifact into the existing connector checkout and prepares its locked
-Python environment. Register before or after deployment; registration does not
+Deployment uses local Docker access, with no CLI login or database lookup.
+JSON reports `deployment_status: prepared`, `registration_status: not_checked`
+and the original `status: prepared`. Use `dev status` to verify registration.
+Deployment copies the artifact into the existing connector checkout and prepares its locked
+Python environment. Register before or after deployment. Registration does not
 inspect an agent. Datasource and pipeline jobs find the local wheel without a
 connector-libs download. A missing local connector fails the job normally.
 
@@ -750,34 +772,51 @@ when the job is already terminal, inaccessible, or missing.
 
 ## Agents (Local Docker)
 
-Run a private Supaflow agent on your own machine or server with one command. The agent executes your pipelines inside your network; only encrypted metadata reaches Supaflow Cloud.
+Run a private Supaflow agent on your own machine or server. For a new identity, check the target first. In your own interactive terminal, run the second command and type the exact name when prompted.
 
 ```bash
-supaflow agent start
+supaflow agent status --name warehouse --json
+supaflow agent start --name warehouse --enroll --no-approve
 ```
 
 `start` checks dependencies first (docker binary, daemon, ~5 GB free disk, image availability), then does the right thing for the current state:
 
-- Nothing exists: enrolls a new agent -- mints a single-use registration token (requires organization-admin access via OAuth or an API key), runs the agent container with a persistent identity volume, waits for registration, and asks whether to approve it for jobs.
-- Container stopped: restarts it. The identity is preserved, so the agent reconnects in seconds without a new token or re-approval.
-- Container gone but the identity volume remains: recreates the container and resumes the same agent.
+- For an unused name, review the workspace, image, API host, persistent volume and routing choice before confirming enrollment. This requires organization-admin access. A changed name or plan needs a new review and confirmation.
+- To resume, omit `--enroll` and run `supaflow agent start --name warehouse --no-approve --json`. Verify the agent ID and registration in the start result. A resume cannot create a new identity, and enrollment refuses an existing container or volume.
+- For a stopped container, the CLI restarts it with its existing identity and approval state.
+- If only the identity volume remains, the CLI recreates the container using that identity.
+
+When resuming, both `agent start` and local MCP `agent_start` wait for a new registration or a newer heartbeat from the same agent before reporting success or approving jobs. A pending agent can reconnect while still awaiting approval. If the container exits, restarts during verification, or the wait times out, preserve the volume. Check `agent status` and `agent logs` before taking further action. A pending identity can expire while its registration is still visible. Check Settings > Agents before attempting a new enrollment.
 
 | Command | What it does |
 |---------|-------------|
-| `agent start` | Preflight, then enroll or resume (flags: `--name`, `--image`, `--api-url`, `--approve` / `--no-approve`, `--timeout`) |
+| `agent start` | Resume or request interactive enrollment with `--enroll`. Options include `--name`, `--image`, `--api-url`, `--approve` / `--no-approve` and `--timeout`. |
 | `agent upgrade` | CLI 0.5.0+: pull and replace the container while preserving its identity/keystore volume; verify startup and attempt to restore the previous immutable image on failure (`--no-pull` installs an already-built local image) |
 | `agent stop` | Stop the container; identity preserved |
-| `agent status` | Container state joined with the agent record (lifecycle, connectivity, last heartbeat) |
+| `agent status` | Selected workspace, container, identity volume and tenant registration. Add `--check-purge` to preview retirement safety. |
 | `agent logs` | Container logs (`-f/--follow`, `--tail <n>`) |
-| `agent remove` | Remove the container; `--purge` also deletes the identity volume so the next start enrolls a brand-new agent |
+| `agent remove` | Force-remove the container and retain the identity volume by default |
 
 Notes:
 
 - `--name` runs multiple agents side by side; the identity volume is named `<name>-data`.
 - `start` explicitly creates and labels the named data volume before enrollment. It refuses to replace an existing container that uses a different image; use `upgrade` for image changes.
 - `upgrade` is available in CLI 0.5.0+. It preserves the container's saved `SUPAFLOW_API_URL`, validates the persisted identity before replacement, and verifies the replacement starts. A legacy container without that environment value requires `--api-url` explicitly. If startup fails, the CLI automatically attempts to restore the exact previous image while keeping the identity volume intact.
-- Re-enrolling on the same host after revoking an agent requires `agent remove --purge` first -- a kept volume deliberately outranks a new registration token.
-- In `--json` mode nothing prompts: `start` leaves the agent pending unless `--approve` is passed, and `remove` requires `--yes`.
+- `agent status` reports `workspace_id`, `identity_volume_exists`, `identity_state` and `agent_registration_status`. A missing container can still have a retained identity. The read-only volume probe uses the locally cached `supaflow/supaflow-agent:latest` image without pulling it. An unavailable probe leaves identity unknown. A missing identity file can coexist with a keystore. A hidden registration never proves deactivation.
+- Both start and status report the current **agent registration status**. The raw lifecycle values `approved` and `active` both map to `approved`. The values `registered` and `pending_approval` map to `pending_approval`. Check connectivity separately. A status of `not_checked`, `unknown` or `not_visible` cannot establish whether an agent is registered.
+- A successful `agent start` or `agent_start` includes the verified status after registration and any requested approval. Use that result directly. A parallel status request can observe the agent before recovery completes.
+- On start and status, `can_receive_jobs` describes eligibility for new jobs at the time of the check. Only a running, active agent with a connected or idle session and a recent heartbeat for the current container run is eligible. Delivery still depends on workload and capacity. When eligibility is false or unknown (`null`), `reason` explains why. An agent can lose connectivity while work is still running.
+- For CLI JSON and local MCP consumers, replace the old start result's `approved` boolean with `approval_granted_by_request` to tell whether this call granted approval. Use `agent_registration_status` for the current state. An agent that was already approved can return `"agent_registration_status": "approved"` and `"approval_granted_by_request": false` together.
+- Unattended CLI calls, piped answers and `--json` cannot authorize fresh enrollment. Scripts can still resume existing agents. Preserve an unreadable volume for recovery and choose another name for a new identity. JSON removal requires `--yes`.
+- For local MCP, first review `agent_status` with the user. After approval, request `agent_start` with the exact `name`, `enroll: true` and `approve: false` to leave the new identity pending. The client asks the operator to type the container name. If the client lacks form support, the operator can enroll interactively in their own terminal. Stop on cancellation or refusal. Omit `enroll` to resume an existing identity, which retains its approval.
+
+### Retire a Docker agent
+
+For ordinary removal the volume survives. To enroll another agent independently, use an unused name. Before permanently deleting an identity, review the key dependencies in **Settings > Agents**. Keep the existing agent online through any required migration and deactivate it separately.
+
+Run `supaflow agent status --name NAME --check-purge --json` as an organization administrator. Require `purge_ready: true` and review the agent ID. A blocked check returns `purge_blocker`. Once the user confirms identity loss for that ID, use `supaflow agent remove --name NAME --purge --confirm-agent-id AGENT_ID`. The CLI repeats the checks before deleting anything. It blocks on unverifiable identity, dependencies without a replacement, or a current private key without an eligible agent.
+
+Local MCP accepts `check_purge: true` on `agent_status`. After explicit user confirmation, `agent_remove` requires matching `name` and `confirm_name`. Purge also requires `purge: true` and `confirm_agent_id`.
 
 ## End-to-End Example
 

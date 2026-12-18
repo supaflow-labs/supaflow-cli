@@ -1,6 +1,9 @@
 import type { Command } from 'commander';
 import { dirname, join } from 'node:path';
-import { readConnectorAuthoringBundle } from '../lib/connector-authoring-bundle.js';
+import {
+  readConnectorAuthoringBundle,
+  type ConnectorAuthoringBundle,
+} from '../lib/connector-authoring-bundle.js';
 import { bootstrapConnectorToolchain } from '../lib/connector-bootstrap.js';
 import {
   prepareConnectorProjectEnvironment,
@@ -11,7 +14,10 @@ import { registerConnectorInitCommand } from './connector-init.js';
 import { registerConnectorLockCommand } from './connector-lock.js';
 import { registerConnectorAuthoringCommands } from './connector-authoring.js';
 
-/** Inactive until the entrypoint supplies its CLI-owned checked asset directory. */
+function initPythonRange(bundle: ConnectorAuthoringBundle, override?: string): string {
+  return `${bundle.requiresPython},${override || bundle.projectRequiresPython}`;
+}
+
 export function registerBundledConnectorAuthoringCommands(
   connectors: Command,
   assetDirectory: string,
@@ -23,10 +29,7 @@ export function registerBundledConnectorAuthoringCommands(
     const selection =
       initPython === undefined
         ? bundle
-        : {
-            ...bundle,
-            requiresPython: `${bundle.requiresPython},${initPython || bundle.projectRequiresPython}`,
-          };
+        : { ...bundle, requiresPython: initPythonRange(bundle, initPython) };
     const tools = await bootstrapConnectorToolchain(selection, requirements, {
       offline: context.offline,
       signal: context.signal,
@@ -135,5 +138,6 @@ export function registerBundledConnectorAuthoringCommands(
       return { ...compatible, pythonExecutable, agentTargets: bundle.agentTargets };
     },
     options,
+    async () => initPythonRange((await readConnectorAuthoringBundle(assetDirectory)).bundle),
   );
 }

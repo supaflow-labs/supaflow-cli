@@ -96,6 +96,17 @@ describe('inactive authoring MCP wrappers in a test-enabled build', () => {
     },
   );
 
+  it('separates offline scaffold discovery from project authoring', () => {
+    expect(buildSupaflowArgv('connectors_doctor', { prerequisites: true })).toEqual([
+      'connectors', 'doctor', '--prerequisites', '--json',
+    ]);
+    expect(() =>
+      buildSupaflowArgv('connectors_doctor', { prerequisites: true, project_dir: '/project' }),
+    ).toThrow(/independent of a project/);
+    expect(() => buildSupaflowArgv('connectors_check', { prerequisites: true })).toThrow();
+    expect(() => buildSupaflowArgv('connectors_doctor', { prerequisites: 'true' })).toThrow();
+  });
+
   it('keeps live tests explicit and default build publication distinct from --output', () => {
     expect(buildSupaflowArgv('connectors_test', { live: false })).toEqual([
       'connectors',

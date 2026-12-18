@@ -92,7 +92,9 @@ export function registerConnectorsCommands(program: Command): void {
       try {
         const result = await deployBuiltConnector(options);
         printOutput(
-          options.json ? JSON.stringify(result) : `Prepared local connector on ${result.container}`,
+          options.json
+            ? JSON.stringify(result)
+            : `Prepared local connector on ${result.container}. Tenant registration was not checked.`,
         );
       } catch (error) {
         handleError(error, options.json ?? false);

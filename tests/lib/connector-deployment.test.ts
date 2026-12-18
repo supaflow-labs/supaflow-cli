@@ -1,15 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Command } from 'commander';
+import { registerConnectorsCommands } from '../../src/commands/connectors.js';
 import { deployBuiltConnector } from '../../src/lib/connector-deployment.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+const run = vi.hoisted(() => vi.fn());
+vi.mock('../../src/lib/docker.js', async (original) => ({
+  ...(await original<typeof import('../../src/lib/docker.js')>()),
+  defaultRunner: run,
+}));
+vi.mock('../../src/lib/middleware.js', () => ({
+  withAuthOnly: () => () => {
+    throw new Error('Deployment must work offline');
+  },
+}));
 vi.mock('../../src/lib/connector-registration.js', () => ({
   readBuiltConnector: vi.fn(async () => ({ lockSha256: 'a'.repeat(64) })),
 }));
 
 describe('local connector deployment', () => {
-  const run = vi.fn();
   beforeEach(() => {
     run.mockReset();
     run.mockImplementation(async (_command, args: string[]) => ({
@@ -23,6 +34,51 @@ describe('local connector deployment', () => {
     }));
   });
 
+  it.each([true, false])(
+    'reports local preparation independently of registration (JSON %s)',
+    async (json) => {
+      const program = new Command().option('--json');
+      registerConnectorsCommands(program);
+      const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const fetch = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('Unexpected network call'));
+      const artifact = await mkdtemp(join(tmpdir(), 'deployment-'));
+      try {
+        await program.parseAsync([
+          'node',
+          'test',
+          'connectors',
+          'dev',
+          'deploy',
+          '--artifact',
+          artifact,
+          '--name',
+          'my-agent',
+          ...(json ? ['--json'] : []),
+        ]);
+        const result = String(output.mock.calls.at(-1)?.[0]);
+        expect(fetch).not.toHaveBeenCalled();
+        if (json) {
+          expect(JSON.parse(result)).toMatchObject({
+            status: 'prepared',
+            deployment_status: 'prepared',
+            registration_status: 'not_checked',
+            container: 'my-agent',
+          });
+        } else {
+          expect(result).toMatch(
+            /Prepared local connector on my-agent.*registration was not checked/i,
+          );
+        }
+      } finally {
+        fetch.mockRestore();
+        output.mockRestore();
+        await rm(artifact, { recursive: true });
+      }
+    },
+  );
+
   it('uses only local Docker transport, the agent installer and exact build identity', async () => {
     const artifact = await mkdtemp(join(tmpdir(), 'deployment-'));
     try {
@@ -32,6 +88,8 @@ describe('local connector deployment', () => {
       );
       expect(result).toEqual({
         status: 'prepared',
+        deployment_status: 'prepared',
+        registration_status: 'not_checked',
         container: 'my-agent',
         artifact_lock_sha256: 'a'.repeat(64),
       });
