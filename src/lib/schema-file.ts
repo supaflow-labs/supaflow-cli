@@ -4,7 +4,7 @@ import { CliError, ErrorCode } from './errors.js';
 export interface SchemaMapping {
   fully_qualified_name: string;
   selected: boolean;
-  fields: unknown;
+  fields?: unknown;
   activation_target?: unknown;
   activation_behaviour?: unknown;
   selected_merge_keys?: unknown;
@@ -23,7 +23,8 @@ function hasOwn(obj: JsonObject, key: string): boolean {
 }
 
 function toFieldSelection(fields: unknown): Array<JsonObject> | null {
-  if (!Array.isArray(fields) || fields.length === 0) return null;
+  if (!Array.isArray(fields)) return null;
+  if (fields.length === 0) return [];
 
   const result: JsonObject[] = [];
   for (const field of fields) {
@@ -95,9 +96,11 @@ export function schemaMappingFromRpcRow(
   const mapping: SchemaMapping = {
     fully_qualified_name: fqn,
     selected,
-    fields: options.withFields === true ? toFieldSelection(metadata.fields) : null,
   };
 
+  if (options.withFields) {
+    mapping.fields = toFieldSelection(metadata.fields);
+  }
   if (hasOwn(metadata, 'activation_target')) {
     mapping.activation_target = metadata.activation_target;
   }

@@ -164,10 +164,9 @@ describe('schemaMappingFromRpcRow', () => {
       },
     });
 
-    expect(result).toEqual({
+    expect(result).toStrictEqual({
       fully_qualified_name: 'public.accounts',
       selected: true,
-      fields: null,
     });
   });
 
