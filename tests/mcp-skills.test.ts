@@ -6,6 +6,23 @@ import { expect, it } from 'vitest';
 import files from '../src/mcp/mcpSkills.generated.json';
 import { listToolDefinitions } from '../src/mcp/server.js';
 
+it('covers every stdio tool in the local workflows and their setup and agent guides', () => {
+  const workflows = Object.entries(files)
+    .filter(
+      ([path]) =>
+        path.endsWith('/SKILL.md') ||
+        path === 'using-supaflow-code/setup.md' ||
+        path === 'manage-supaflow-agent/local-mcp.md',
+    )
+    .map(([, text]) => text.replace(/^---\n[\s\S]*?\n---\n/, ''))
+    .join('\n');
+  const documented = new Set(
+    Array.from(workflows.matchAll(/`([a-z][a-z0-9_]*)(?=`|\()/g), (m) => m[1]),
+  );
+  const names = listToolDefinitions().map(({ name }) => name);
+  expect(names.filter((name) => !documented.has(name))).toEqual([]);
+});
+
 it.each(['2025-11-25', '2026-07-28'] as const)(
   'serves skills by default without requiring clients to use them (%s)',
   async (revision) => {
