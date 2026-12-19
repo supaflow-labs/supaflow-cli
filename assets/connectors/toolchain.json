@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "cliVersion": "0.13.0",
+  "cliVersion": "0.14.0",
   "requiresPython": ">=3.14,<3.15",
   "uvVersion": "0.13.4",
   "requirementsSha256": "dc42b060d4ada87a20aae18c1c18853ca7a78839e519057384899bfc61d1e0a1",

@@ -146,6 +146,13 @@ job routing, then type the exact container name. Confirmation expires after
 ten minutes and works once. A declined form or changed target stops enrollment.
 Resuming an existing identity does not require a new enrollment form.
 
+`supaflow mcp` automatically offers local workflow guides to clients that
+support [Skills over MCP](https://skills.extensions.modelcontextprotocol.io/).
+Clients can use the same tools without loading any guides. Reading a skill
+grants no permissions and never counts as confirmation.
+
+Maintainers can [regenerate the local catalog from the shared Markdown](https://github.com/supaflow-labs/supaflow-ai-plugins#check-the-mcp-skill-catalogs).
+
 To connect ChatGPT or Claude without running a local MCP server, see the
 [hosted AI integrations](https://www.supa-flow.io/agentic-data-pipelines).
 
