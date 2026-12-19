@@ -24,13 +24,14 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/
 import { dbtInterfaces, dbtFieldSchema, dbtPositionals, dbtFlag, dbtOptionKind } from '../lib/dbtOperations.js';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import {
-  Server,
+  McpServer,
   CLIENT_CAPABILITIES_META_KEY,
   acceptedContent,
   inputRequired,
   type ClientCapabilities,
   type Tool,
   type ServerContext,
+  type ServerExtension,
   type CallToolResult,
 } from '@modelcontextprotocol/server';
 import { execFile, spawn } from 'node:child_process';
@@ -2212,18 +2213,20 @@ export function listToolDefinitions() {
   }));
 }
 
-export function createServer(era: 'legacy' | 'modern') {
+export function createServer(era: 'legacy' | 'modern', skills: ServerExtension) {
   const prompts = enrollmentPrompts();
-  const server = new Server(
+  const { server } = new McpServer(
     { name: 'supaflow', version: SERVER_VERSION },
     {
-      capabilities: { tools: {} },
+      extensions: [skills],
       requestState: { verify: prompts.verify },
       instructions:
         'Use dbt_projects_import for Git projects, dbt_git_status before branch edits, and dbt_files_list/get/save for source. Queue individual jobs with dbt_compile, dbt_run and dbt_test, wait for the job with jobs_status, then inspect each test with dbt_run_results. Use dbt_docs_get, dbt_lineage, dbt_catalog and dbt_preview for exploration.',
     },
   );
 
+  // Keep the existing low-level tool handlers, including enrollment confirmation.
+  server.registerCapabilities({ tools: {} });
   server.setRequestHandler('tools/list', async () => ({
     tools: listToolDefinitions(),
   }));
@@ -2282,5 +2285,8 @@ export function createServer(era: 'legacy' | 'modern') {
 export async function main(overrides: { env?: Record<string, string>; argv?: string[] } = {}) {
   CHILD_OVERRIDE_ENV = overrides.env ?? {};
   CHILD_OVERRIDE_ARGV = overrides.argv ?? [];
-  serveStdio(({ era }) => createServer(era));
+  const { SkillsExtension, memorySkillFiles } = await import('@modelcontextprotocol/server/ext/skills');
+  const { default: files } = await import('./mcpSkills.generated.json', { with: { type: 'json' } });
+  const skills = await SkillsExtension.load(memorySkillFiles(files), { strict: true });
+  serveStdio(({ era }) => createServer(era, skills));
 }
