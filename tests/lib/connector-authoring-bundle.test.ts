@@ -113,6 +113,9 @@ it.each(['relative/assets', 'bad\0path'])(
 );
 
 it('loads the shipping authoring assets for the current CLI version', async () => {
-  const { bundle } = await readConnectorAuthoringBundle(join(process.cwd(), 'assets/connectors'));
+  const { bundle, requirements } = await readConnectorAuthoringBundle(
+    join(process.cwd(), 'assets/connectors'),
+  );
   expect(bundle.templateVersions['custom-destination']).toBe(1);
+  expect(requirements.toString()).not.toMatch(/^orjson==/im);
 });
