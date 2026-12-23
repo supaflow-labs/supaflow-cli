@@ -4,6 +4,12 @@ import { once } from 'node:events';
 const args = process.argv.slice(2);
 // Detect the subcommand by content, not position: forwarded global flags
 // (e.g. --supabase-url) may be prepended ahead of the `auth status` tokens.
+if (args.includes('metric') && args.includes('query')) {
+  let body = '';
+  for await (const chunk of process.stdin) body += chunk;
+  console.log(JSON.stringify({ input: JSON.parse(body), argv: args }));
+  process.exit(0);
+}
 if (args.includes('auth') && args.includes('status')) {
   // Echo the forwarded context so the override-forwarding test can assert it.
   process.stdout.write(JSON.stringify({

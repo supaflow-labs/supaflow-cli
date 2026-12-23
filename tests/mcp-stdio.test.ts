@@ -47,7 +47,7 @@ describe('supaflow mcp stdio', () => {
     expect(result.stdout).toBe('');
   });
 
-  it('lists 92 tools with hosted destructive hints and local agent exceptions over JSON-RPC', async () => {
+  it('lists 97 tools with hosted destructive hints and local agent exceptions over JSON-RPC', async () => {
     const child = spawn(process.execPath, [DIST, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
     const out = collect(child.stdout);
     child.stdin.write(init);
@@ -61,7 +61,7 @@ describe('supaflow mcp stdio', () => {
     for (const l of lines) expect(JSON.parse(l).jsonrpc).toBe('2.0'); // throws if non-JSON leaked
     const tools: Array<{ name: string; annotations: { destructiveHint: boolean; readOnlyHint: boolean } }> =
       lines.map((l) => JSON.parse(l)).find((m) => m.id === 2).result.tools;
-    expect(tools).toHaveLength(92);
+    expect(tools).toHaveLength(97);
     // The hosted route test reads this same fixture. Agent lifecycle is local only.
     const destructive = new Set([...hostedDestructive, 'agent_remove', 'agent_upgrade']);
     expect(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort()).toEqual(
@@ -701,6 +701,14 @@ describe('stdio MCP input boundary', () => {
   });
   afterAll(() => client.close());
   const project_id = '11111111-1111-4111-8111-111111111111';
+  it('sends structured metric filters through stdin', async () => {
+    const input = {model:'sales',metric:'paid',filters:[{field:'x.name',op:'eq',value:'Test'}]};
+    const reply = await client.callTool({name:'metric_query',arguments:input});
+    expect(reply.isError).not.toBe(true);
+    expect(JSON.parse((reply.content as { text:string }[])[0].text)).toEqual({
+      input, argv:['metric','query','--stdin','--json'],
+    });
+  });
   it.each([
     ['auth_status', { verify: true }, ['auth', 'status', '--verify']],
     ['auth_status', { verify: false }, ['auth', 'status']],
