@@ -139,9 +139,9 @@ describe('MCP tool surface', () => {
       '--example.sql',
     ]);
   });
-  it('exposes 97 unique tools', () => {
+  it('exposes 106 unique tools', () => {
     const names = TOOLS.map((t) => t.name);
-    expect(TOOLS.length).toBe(97);
+    expect(TOOLS.length).toBe(106);
     expect(new Set(names).size).toBe(names.length);
   });
 

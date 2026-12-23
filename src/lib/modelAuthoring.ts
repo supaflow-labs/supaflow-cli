@@ -1,0 +1,714 @@
+// Generated from supaflow-app. Run node scripts/sync-metrics.mjs to refresh.
+import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';
+// Shared server and CLI contract. An approval is a comparison with a fresh
+// preview. Authorization and optimistic concurrency remain database checks.
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+
+import { reviewedDefinition } from './modelValidation.js';
+import type { Definition } from './modelValidation.js';
+import { queryResults } from './query.api.js';
+
+const name = z.string().trim().min(1).max(255);
+const target = { datasource: z.uuid(), model: name };
+const confirm = { confirm: z.boolean().optional(), approval: z.string().length(64).optional() };
+const sections = z.enum(['datasets', 'relationships', 'metrics']);
+const edit = z.strictObject({
+  section: sections,
+  name,
+  patch: z.record(z.string(), z.unknown()).optional(),
+  remove: z.boolean().optional(),
+});
+const proposal = {
+  ...target,
+  changes: z.array(edit).max(200).default([]),
+  decisions: z
+    .array(
+      z.strictObject({
+        path: z.array(z.union([z.string(), z.array(z.string())])),
+        decision: z.enum(['accepted', 'declined', 'pending']),
+      }),
+    )
+    .max(200)
+    .default([]),
+  reviewed_catalog_ids: z.array(z.uuid()).optional(),
+};
+function spec<T extends z.ZodRawShape>(
+  title: string,
+  description: string,
+  readOnly: boolean,
+  shape: T,
+  destructive = false,
+) {
+  return { title, description, readOnly, inputSchema: z.strictObject(shape), destructive };
+}
+const review =
+  ' Preview first without confirm. Show the exact impact and ask separately. Repeat with confirm=true and the returned approval only after explicit user confirmation.';
+export const modelTools = {
+  models_list: spec(
+    'List editable models',
+    'Page editable summaries and versions. Set archived=true for archived models only.',
+    true,
+    {
+      datasource: z.uuid().optional(),
+      archived: z.boolean().optional(),
+      page: z.int().positive().optional(),
+    },
+  ),
+  models_get: spec(
+    'Read a model',
+    'Read the editing head or one revision. Historical review is null. Select datasets, relationships, metrics or review items by section.',
+    true,
+    {
+      ...target,
+      revision_id: z.uuid().optional(),
+      section: z.enum(['datasets', 'relationships', 'metrics', 'review']).optional(),
+      names: z.array(name).optional(),
+    },
+  ),
+  models_prepare_draft: spec(
+    'Preview draft changes',
+    'Supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog: "lake", schema, table} and fields [{name}]. Metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Review removed_paths. Use exact current generation paths and include accepted values in the definition. Omitted decisions persist. Never writes.',
+    true,
+    proposal,
+  ),
+  models_save_draft: spec(
+    'Save a reviewed draft',
+    'Repeat the prepared changes and approval with confirm=true after explicit user confirmation. A changed draft requires a new preview.',
+    false,
+    { ...proposal, confirm: z.literal(true), approval: z.string().length(64) },
+    true,
+  ),
+  models_revert_draft: spec(
+    'Undo or discard a draft',
+    'Inspect decision_changes and definition loss. proposal_changed means the decision applies to a different suggestion. Undo only your latest eligible decision batch. Discard removes the shared draft.' +
+      review,
+    false,
+    { ...target, action: z.enum(['undo', 'discard']), ...confirm },
+    true,
+  ),
+  models_archive: spec(
+    'Archive a model',
+    'A live publication stops serving queries.' + review,
+    false,
+    { ...target, ...confirm },
+    true,
+  ),
+  models_restore: spec(
+    'Restore a model',
+    'A prior live publication will serve queries again. No draft is published.' + review,
+    false,
+    { ...target, ...confirm },
+  ),
+  models_validate: spec(
+    'Validate a saved draft',
+    'Preview checks and estimated billable jobs. Inspect ready, review_blocked and each check even when failures is empty. Use mode=poll for status and private previews only. Confirm mode=missing to retry missing or failed checks, or all to recheck.' +
+      review,
+    false,
+    { ...target, mode: z.enum(['missing', 'all', 'poll']).default('missing'), ...confirm },
+  ),
+  models_publish: spec(
+    'Publish a checked draft',
+    'Review the exact diff, dependencies, warnings and check coverage. Validation never authorizes publication.' +
+      review,
+    false,
+    { ...target, ...confirm },
+    true,
+  ),
+};
+export type ModelTool = keyof typeof modelTools;
+export type ModelAccess = {
+  editor: boolean;
+  owner: boolean;
+  validate: boolean;
+  actor: string;
+  destinations: string[];
+};
+type Item = Record<string, unknown> & { name: string };
+type Document = Record<string, unknown> & {
+  name: string;
+  datasets: Item[];
+  relationships?: Item[];
+  metrics: Item[];
+};
+type Decision = {
+  path: (string | string[])[];
+  decision: string;
+  fingerprint?: string;
+  generation_id?: string;
+};
+type Version = {
+  status: string;
+  revision_id: string;
+  version: number;
+  is_current: boolean;
+  definition: Document | null;
+  provenance?: {
+    baseline?: string;
+    binding_issues?: Record<string, string>;
+    current_review?: Record<string, unknown>;
+    decisions?: Decision[];
+    parent?: string;
+    review_decision?: boolean;
+  };
+};
+type Header = {
+  model: string;
+  display_name: string;
+  state_version: number;
+  publication: number | null;
+  publication_id: string | null;
+  draft_id: string | null;
+  generation_id: string | null;
+  is_default: boolean;
+  can_undo: boolean;
+  binding_issues?: Record<string, string>;
+  catalog_ids?: Record<string, string>;
+};
+type Check = {
+  id: string;
+  kind: 'key' | 'join' | 'metric';
+  label: string;
+  status: string;
+  bytes: number;
+  job_id: string | null;
+  dependencies?: string[];
+};
+type Plan = {
+  checks: Check[];
+  approval: string;
+  ready: boolean;
+  review_blocked: boolean;
+  revision_id: string;
+};
+export function canAuthor(tool: ModelTool, access?: Partial<ModelAccess>) {
+  return (
+    !!access?.editor &&
+    (tool === 'models_validate'
+      ? !!access.validate && !!access.owner
+      : tool !== 'models_publish' || !!access.owner)
+  );
+}
+export function modelError(error: unknown) {
+  const message = error instanceof Error ? error.message : '';
+  if (message.startsWith('INVALID_DEFINITION. ')) return message.slice(0, 400);
+  if (message === 'ARCHIVE_REQUIRED')
+    return 'ARCHIVE_REQUIRED. Use models_archive for an unpublished named model.';
+  if (message === 'REVIEW_CHANGED')
+    return 'REVIEW_CHANGED. Read the current model and preview the changes again.';
+  if (
+    /^(ACCESS_DENIED|INVALID_(REQUEST|KEY|RELATIONSHIP|FIELD|METRIC|BINDING|UNDO|REVIEW_DECISION)|MODEL_(CHANGED|ARCHIVED|OWNER_REQUIRED|REQUIRED)|DEFAULT_MODEL_REQUIRED|STALE_BINDING|VALIDATION_CHANGED|CHECKS_REQUIRED|CHECK_RUNNING|REVIEW_REQUIRED|REVISION_CONFLICT|DEPENDENCIES_REQUIRED|NO_QUERY_PROJECT|INSUFFICIENT_CREDITS|INVALID_DEFINITION|INVALID_BASELINE|DUPLICATE_RELATIONSHIP|RESERVED_MODEL_NAME|MODEL_NAME_IN_USE|DRAFT_REQUIRED)$/.test(
+      message,
+    )
+  )
+    return message;
+  return 'Model operation unavailable. Check access and read the current state before trying again.';
+}
+async function rpc<T>(
+  client: DynamicSupabaseClient,
+  method: string,
+  args: Record<string, unknown>,
+): Promise<T> {
+  const { data, error } = await client.rpc(method, args);
+  if (error || data?.error) throw new Error(error?.message || data.error);
+  return data as T;
+}
+export async function modelAccess(
+  client: DynamicSupabaseClient,
+  workspace?: string,
+  datasource?: string,
+) {
+  return rpc<ModelAccess>(client, 'model_authoring_access', {
+    p_workspace_id: workspace ?? null,
+    p_datasource_id: datasource ?? null,
+  });
+}
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .map((k) => [k, v[k]]),
+        )
+      : v,
+  );
+}
+function patchDocument(before: Document, changes: z.infer<typeof edit>[]) {
+  const next = structuredClone(before);
+  const removed_paths: string[][] = [];
+  function merge(entry: Record<string, unknown>, patch: Record<string, unknown>, path: string[]) {
+    for (const [key, value] of Object.entries(patch)) {
+      if (['__proto__', 'constructor', 'prototype', 'name'].includes(key))
+        throw new Error('INVALID_REQUEST');
+      const prior = entry[key];
+      if (key === 'fields' && path.length === 2 && path[0] === 'datasets') {
+        if (!Array.isArray(value)) throw new Error('INVALID_REQUEST');
+        const fields = (entry.fields ??= []) as Item[];
+        const seen = new Set<string>();
+        for (const field of value) {
+          if (!field || typeof field.name !== 'string' || seen.has(field.name))
+            throw new Error('INVALID_REQUEST');
+          const { name, remove, ...properties } = field;
+          seen.add(name);
+          apply(fields, name, remove, properties, [...path, key, name]);
+        }
+      } else if (
+        key === 'dimension' &&
+        path[2] === 'fields' &&
+        path.length === 4 &&
+        value !== null &&
+        typeof value === 'object' &&
+        !Array.isArray(value)
+      ) {
+        const dimension = (entry[key] ??= {}) as Record<string, unknown>;
+        merge(dimension, value as Record<string, unknown>, [...path, key]);
+      } else if (value === null) {
+        if (Object.hasOwn(entry, key)) removed_paths.push([...path, key]);
+        delete entry[key];
+      } else {
+        if (
+          Array.isArray(prior) &&
+          prior.some(
+            (v) => !Array.isArray(value) || !value.some((w) => canonical(v) === canonical(w)),
+          )
+        )
+          removed_paths.push([...path, key]);
+        entry[key] = value;
+      }
+    }
+  }
+  function apply(
+    entries: Item[],
+    name: string,
+    remove: boolean | undefined,
+    patch: Record<string, unknown>,
+    path: string[],
+  ) {
+    const index = entries.findIndex((e) => e.name === name);
+    if (remove !== undefined && typeof remove !== 'boolean') throw new Error('INVALID_REQUEST');
+    if (remove) {
+      if (index < 0 || Object.keys(patch).length) throw new Error('INVALID_REQUEST');
+      entries.splice(index, 1);
+      removed_paths.push(path);
+      return;
+    }
+    const item = entries[index] ?? { name };
+    merge(item, patch, path);
+    if (index < 0) entries.push(item);
+  }
+  const seen = new Set<string>();
+  for (const { section, name, patch, remove } of changes) {
+    const key = section + ':' + name;
+    if (seen.has(key) || !!remove === !!patch) throw new Error('INVALID_REQUEST');
+    seen.add(key);
+    apply((next[section] ??= []), name, remove, patch ?? {}, [section, name]);
+  }
+  return { after: next, removed_paths };
+}
+
+function decisionChanges(before: Decision[], after: Decision[]) {
+  const index = (list: Decision[]) => new Map(list.map((d) => [canonical(d.path), d]));
+  const previous = index(before),
+    next = index(after);
+  return Array.from(new Set(Array.from(previous.keys()).concat(Array.from(next.keys())))).flatMap(
+    (key) => {
+      const a = previous.get(key),
+        b = next.get(key);
+      const proposalChanged =
+        !!a?.fingerprint && !!b?.fingerprint && a.fingerprint !== b.fingerprint;
+      if (a?.decision === b?.decision && !proposalChanged) return [];
+      return [
+        {
+          path: (a ?? b)!.path,
+          before: a?.decision ?? 'pending',
+          after: b?.decision ?? 'pending',
+          ...(proposalChanged && { proposal_changed: true }),
+        },
+      ];
+    },
+  );
+}
+
+const active = (c: Check) => ['queued', 'running', 'picked'].includes(c.status);
+const passed = (c: Check) => ['pass', 'partial', 'empty'].includes(c.status);
+function batches(plan: Plan, all: boolean) {
+  const tasks: string[][] = [];
+  let scans = 0,
+    bytes = 0;
+  for (const c of plan.checks) {
+    if ((!all && passed(c)) || active(c)) continue;
+    const cost = c.kind === 'join' ? 2 : 1;
+    if (c.kind === 'metric') {
+      tasks.push([c.id]);
+      continue;
+    }
+    if (!scans || scans + cost > 3 || bytes + c.bytes + 100 > 65536) {
+      tasks.push([]);
+      scans = 0;
+      bytes = 0;
+    }
+    tasks[tasks.length - 1].push(c.id);
+    scans += cost;
+    bytes += c.bytes + 100;
+  }
+  return tasks;
+}
+export async function runModelTool(
+  client: DynamicSupabaseClient,
+  workspace: string,
+  tool: ModelTool,
+  input: unknown,
+): Promise<Record<string, unknown>> {
+  const ds = z.object({ datasource: z.uuid() }).safeParse(input);
+  const access = await modelAccess(client, workspace, ds.success ? ds.data.datasource : undefined);
+  if (!canAuthor(tool, access)) throw new Error('ACCESS_DENIED');
+  const parsed = modelTools[tool].inputSchema.safeParse(input);
+  if (!parsed.success) throw new Error('INVALID_REQUEST');
+  const a = parsed.data;
+  const scope = { p_workspace_id: workspace, p_datasource_id: a.datasource ?? null };
+  if (!('model' in a))
+    return rpc(client, 'editable_models', {
+      ...scope,
+      p_page: a.page ?? 1,
+      p_archived: a.archived ?? false,
+    });
+  const addressed = { ...scope, p_model: a.model };
+  const {
+    models: [header],
+  } = await rpc<{ models: Header[] }>(client, 'editable_models', {
+    ...addressed,
+    p_archived: tool === 'models_restore',
+  });
+  const headId = header?.draft_id ?? header?.publication_id ?? null;
+  const expected = { ...addressed, p_expected_revision_id: headId };
+  const link =
+    '/catalog?tab=models&datasource=' + a.datasource + '&model=' + encodeURIComponent(a.model);
+  const scopeId = [access.actor, expected, header ?? null];
+  function approve(details: unknown) {
+    const approval = createHash('sha256')
+      .update(
+        canonical([scopeId, tool === 'models_save_draft' ? 'models_prepare_draft' : tool, details]),
+      )
+      .digest('hex');
+    if ('confirm' in a && a.confirm === true && (!('approval' in a) || approval !== a.approval))
+      throw new Error('REVIEW_CHANGED');
+    return approval;
+  }
+  if (tool === 'models_archive' || tool === 'models_restore') {
+    if (!header) throw new Error('MODEL_REQUIRED');
+    if (header.is_default) throw new Error('DEFAULT_MODEL_REQUIRED');
+    if (header.publication != null && !access.owner) throw new Error('ACCESS_DENIED');
+    const action = tool === 'models_archive' ? 'archive' : 'restore';
+    const impact =
+      header.publication == null
+        ? 'No live publication.'
+        : 'Publication ' +
+          header.publication +
+          (action === 'archive' ? ' will stop serving queries.' : ' will serve queries again.');
+    const approval = approve(action);
+    if (!('confirm' in a && a.confirm)) return { model: header, impact, approval };
+    await rpc(client, 'update_semantic_model', {
+      ...addressed,
+      p_action: action,
+      p_expected_version: header.state_version,
+      p_expected_publication: header.publication,
+    });
+    return {
+      model: a.model,
+      archived: action === 'archive',
+      publication: header.publication,
+      link,
+    };
+  }
+  const read = (id?: string) =>
+    rpc<Version[]>(client, 'get_semantic_model_revisions', {
+      ...addressed,
+      p_revision_id: id ?? null,
+    });
+  const history = await read();
+  const current = history.find((h) => h.revision_id === headId);
+  const generation = history.find((h) => h.status === 'generated');
+  if (
+    (headId && !current?.definition) ||
+    (generation?.revision_id ?? null) !== (header?.generation_id ?? null)
+  )
+    throw new Error('REVIEW_CHANGED');
+  const review = generation?.provenance?.current_review ?? {};
+  const context = {
+    model: a.model,
+    binding_issues: header?.binding_issues,
+    catalog_ids: header?.catalog_ids,
+    editing_revision_id: headId,
+    baseline_id: current?.provenance?.baseline ?? null,
+    generation_id: generation?.revision_id ?? null,
+    publication_id: header?.publication_id ?? null,
+    link,
+  };
+  if (tool === 'models_get') {
+    if (!header) throw new Error('MODEL_REQUIRED');
+    const { revision_id, section, names } = modelTools.models_get.inputSchema.parse(a);
+    const version = revision_id ? (await read(revision_id))[0] : (current ?? generation);
+    if (!version?.definition) throw new Error('REVISION_CONFLICT');
+    const editing = version.revision_id === headId;
+    const selectedReview =
+      editing || (!headId && version.revision_id === generation?.revision_id) ? review : null;
+    const selected =
+      section === 'review'
+        ? { review: selectedReview }
+        : section
+          ? {
+              [section]: (version.definition[section] ?? []).filter(
+                (x) => !names || names.includes(x.name),
+              ),
+            }
+          : { definition: version.definition, review: selectedReview };
+    return {
+      ...context,
+      ...selected,
+      can_undo: editing && !!header.can_undo,
+      baseline_id: version.provenance?.baseline ?? null,
+      ...(!editing && {
+        binding_issues: version.provenance?.binding_issues,
+        catalog_ids: undefined,
+      }),
+      revision_id: version.revision_id,
+      status: version.status,
+      decisions: version.provenance?.decisions ?? [],
+    };
+  }
+  if ('changes' in a) {
+    if (!a.changes.length && !a.decisions.length) throw new Error('INVALID_REQUEST');
+    const before = current?.definition ?? {
+      format_version: 1,
+      name: a.model,
+      datasets: [],
+      metrics: [],
+      relationships: [],
+    };
+    const { after, removed_paths } = patchDocument(before, a.changes);
+    try {
+      reviewedDefinition(
+        after as unknown as Definition,
+        before as unknown as Definition,
+        a.datasource,
+      );
+    } catch (error) {
+      if (error instanceof Error && error.constructor === Error)
+        throw new Error('INVALID_DEFINITION. ' + error.message);
+      throw new Error('INVALID_DEFINITION');
+    }
+    const payload = {
+      ...expected,
+      p_definition: after,
+      p_generation: generation?.revision_id ?? null,
+      p_state: header?.state_version ?? null,
+      p_decisions: a.decisions,
+      p_reviewed_catalog_ids: a.reviewed_catalog_ids ?? null,
+    };
+    const approval = approve(payload);
+    if (tool === 'models_prepare_draft') {
+      const decisions_before = current?.provenance?.decisions ?? [];
+      const decisions_after = a.decisions.length
+        ? await rpc<Decision[]>(client, 'preview_model_decisions', {
+            ...expected,
+            p_generation: payload.p_generation,
+            p_definition: after,
+            p_decisions: a.decisions,
+          })
+        : decisions_before;
+      return {
+        removed_paths,
+        decisions_before,
+        decisions_after,
+        ...context,
+        before,
+        after,
+        decisions: a.decisions,
+        review,
+        approval,
+        dependencies: after.metrics.map((m) => ({
+          metric: m.name,
+          dataset: m.dataset,
+          joins: m.allowed_joins ?? [],
+        })),
+      };
+    }
+    const revision_id = await rpc<string>(client, 'commit_model_draft', payload);
+    return { revision_id, link, model: a.model };
+  }
+  if (!header?.draft_id || current?.status !== 'draft') throw new Error('DRAFT_REQUIRED');
+  const detail = async (id?: string | null) =>
+    id ? ((await read(id))[0]?.definition ?? null) : null;
+  if ('action' in a) {
+    if (a.action === 'discard' && !header.publication_id && !header.is_default)
+      throw new Error('ARCHIVE_REQUIRED');
+    if (a.action === 'undo' && (!current.provenance?.review_decision || !header.can_undo))
+      throw new Error('INVALID_UNDO');
+    const prior = a.action === 'undo' ? current.provenance?.parent : header.publication_id;
+    const approval = approve(a.action);
+    if (!('confirm' in a && a.confirm)) {
+      const restored = prior ? (await read(prior))[0] : null;
+      if (prior && !restored?.definition) throw new Error('REVISION_CONFLICT');
+      const decisions_before = current.provenance?.decisions ?? [];
+      const decisions_after = restored?.provenance?.decisions ?? [];
+      return {
+        ...context,
+        decisions_before,
+        decisions_after,
+        decision_changes: decisionChanges(decisions_before, decisions_after),
+        action: a.action,
+        shared_draft: current.definition,
+        after: restored?.definition ?? null,
+        approval,
+      };
+    }
+    return {
+      revision_id: await rpc(client, 'save_semantic_model_draft', {
+        ...expected,
+        p_definition: null,
+        p_undo: a.action === 'undo',
+        p_discard: a.action === 'discard',
+      }),
+      link,
+    };
+  }
+  const inspect = () => rpc<Plan>(client, 'semantic_validation', expected);
+  let plan = await inspect();
+  if (tool === 'models_publish') {
+    const approval = approve(plan.approval);
+    if (!('confirm' in a && a.confirm))
+      return {
+        ...context,
+        before: await detail(header.publication_id),
+        after: current.definition,
+        decisions: current.provenance?.decisions,
+        review,
+        checks: plan.checks,
+        ready: plan.ready,
+        review_blocked: plan.review_blocked,
+        ...(plan.ready && { approval }),
+      };
+    if (!plan.ready) throw new Error('CHECKS_REQUIRED');
+    const publication_id = await rpc<string>(client, 'publish_semantic_model', {
+      ...expected,
+      p_restore_revision_id: null,
+      p_approval: plan.approval,
+    });
+    const published = (await read(publication_id))[0];
+    return { publication_id, publication: published.version, link };
+  }
+  const { mode, confirm: run } = modelTools.models_validate.inputSchema.parse(a);
+  const tasks = batches(plan, mode === 'all');
+  const approval = approve([mode, plan.approval]);
+  const submitted: string[] = [];
+  try {
+    if (run && mode !== 'poll') {
+      const until = Date.now() + 45000;
+      const scope = (p: Plan) =>
+        canonical([
+          p.revision_id,
+          p.review_blocked,
+          p.checks.map((c) => [c.id, c.kind, c.label, c.dependencies, c.bytes]),
+        ]);
+      const reviewed = scope(plan);
+      const initial = new Map(plan.checks.map((c) => [c.id, c]));
+      for (const scheduled of tasks) {
+        if (scope(plan) !== reviewed) throw new Error('VALIDATION_CHANGED');
+        const group = scheduled.filter((id) => {
+          const c = plan.checks.find((item) => item.id === id)!;
+          if (active(c) || (mode === 'missing' && passed(c))) return false;
+          if (mode === 'missing' && c.job_id !== initial.get(id)?.job_id)
+            throw new Error('VALIDATION_CHANGED');
+          return true;
+        });
+        if (!group.length) continue;
+        const eligible = group.every(
+          (id) =>
+            plan.checks
+              .find((c) => c.id === id)
+              ?.dependencies?.every((dep) =>
+                plan.checks.some((c) => c.id === dep && ['pass', 'partial'].includes(c.status)),
+              ) ?? true,
+        );
+        if (!eligible) continue;
+        const { job_id } = await rpc<{ job_id: string }>(client, 'semantic_validation', {
+          ...expected,
+          p_checks: group,
+          p_approval: plan.approval,
+        });
+        submitted.push(job_id);
+        do {
+          plan = await inspect();
+          if (
+            !plan.checks.some(
+              (c) => c.job_id === job_id && ['queued', 'picked', 'running'].includes(c.status),
+            )
+          )
+            break;
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        } while (Date.now() < until);
+        if (Date.now() >= until) break;
+        if (
+          plan.checks.some(
+            (c) => c.job_id === job_id && ['failed', 'cancelled', 'skipped'].includes(c.status),
+          )
+        ) {
+          const result = await queryResults(client, job_id, 10);
+          if (
+            result.status !== 'completed' &&
+            result.status !== 'timed_out' &&
+            result.error !== 'TIMED_OUT'
+          )
+            break;
+        }
+      }
+    }
+    const previews = [];
+    const failures = [];
+    const finished = new Set(
+      plan.checks
+        .filter(
+          (c) =>
+            c.job_id &&
+            ['pass', 'empty', 'partial', 'failed', 'timed_out', 'cancelled', 'skipped'].includes(
+              c.status,
+            ),
+        )
+        .map((c) => c.job_id!),
+    );
+    if (mode === 'poll' || run)
+      for (const id of Array.from(finished)) {
+        const result = await queryResults(client, id, 10);
+        if (result.status !== 'completed')
+          failures.push({ job_id: id, status: result.status, error: result.error });
+        else
+          previews.push({ job_id: id, columns: result.result.columns, rows: result.result.rows });
+      }
+    return {
+      ...context,
+      checks: plan.checks,
+      ready: plan.ready,
+      review_blocked: plan.review_blocked,
+      submitted,
+      previews,
+      failures,
+      ...(!run && mode !== 'poll' && { estimated_jobs: tasks.length, approval }),
+    };
+  } catch (error) {
+    if (!submitted.length) throw error;
+    // Admission may have succeeded even when a later status read failed.
+    // Retain acknowledged IDs and never present the last snapshot as current.
+    return {
+      ...context,
+      submitted,
+      checks: plan.checks,
+      ready: false,
+      review_blocked: plan.review_blocked,
+      interrupted: true,
+      error: modelError(error),
+      next_step:
+        'These job IDs were submitted. Checks are the last known snapshot. Poll this revision before previewing any remaining work for fresh approval.',
+    };
+  }
+}

@@ -47,8 +47,9 @@ describe('supaflow mcp stdio', () => {
     expect(result.stdout).toBe('');
   });
 
-  it('lists 97 tools with hosted destructive hints and local agent exceptions over JSON-RPC', async () => {
-    const child = spawn(process.execPath, [DIST, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  it.each([['owner',106],['editor',104],['viewer',97]] as const)(
+    'lists authorized %s tools with hosted destructive hints and local agent exceptions over JSON-RPC', async (role,count) => {
+    const child = spawn(process.execPath, [DIST, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, SUPAFLOW_CLI_ENTRY: STUB, SUPAFLOW_TEST_MODEL_ROLE: role } });
     const out = collect(child.stdout);
     child.stdin.write(init);
     child.stdin.write(initialized);
@@ -61,9 +62,13 @@ describe('supaflow mcp stdio', () => {
     for (const l of lines) expect(JSON.parse(l).jsonrpc).toBe('2.0'); // throws if non-JSON leaked
     const tools: Array<{ name: string; annotations: { destructiveHint: boolean; readOnlyHint: boolean } }> =
       lines.map((l) => JSON.parse(l)).find((m) => m.id === 2).result.tools;
-    expect(tools).toHaveLength(97);
+    expect(tools).toHaveLength(count);
+    const names = tools.map(t => t.name);
+    expect(names.includes('models_save_draft')).toBe(role !== 'viewer');
+    expect(names.includes('models_validate')).toBe(role === 'owner');
+    expect(names.includes('models_publish')).toBe(role === 'owner');
     // The hosted route test reads this same fixture. Agent lifecycle is local only.
-    const destructive = new Set([...hostedDestructive, 'agent_remove', 'agent_upgrade']);
+    const destructive = new Set([...hostedDestructive.filter(n => !n.startsWith('models_') || names.includes(n)), 'agent_remove', 'agent_upgrade']);
     expect(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort()).toEqual(
       [...destructive].sort(),
     );
@@ -701,6 +706,43 @@ describe('stdio MCP input boundary', () => {
   });
   afterAll(() => client.close());
   const project_id = '11111111-1111-4111-8111-111111111111';
+  it('exposes the model parser input contract and forwards proposals with omitted defaults', async () => {
+    const target = {datasource:project_id, model:'sales'};
+    const changes = [{section:'metrics',name:'count',patch:{description:'Count'}}];
+    const decisions = [{path:['primary_key','s','t'],decision:'pending'}];
+    const {tools} = await client.listTools();
+    const models = tools.filter(t=>t.name.startsWith('models_'));
+    expect(models).toHaveLength(9);
+    for (const {name,inputSchema} of models) {
+      const required = name === 'models_list' ? [] : ['datasource','model'];
+      if (name === 'models_save_draft') required.push('approval','confirm');
+      if (name === 'models_revert_draft') required.push('action');
+      expect([...(inputSchema.required ?? [])].sort(),name).toEqual(required.sort());
+      if (name === 'models_save_draft' || name === 'models_prepare_draft')
+        expect(inputSchema.properties).toMatchObject({ changes:{default:[]}, decisions:{default:[]} });
+      if (name === 'models_validate') expect(inputSchema.properties).toMatchObject({mode:{default:'missing'}});
+    }
+    for (const [name,args] of [
+      ['models_prepare_draft',{...target, changes}],
+      ['models_prepare_draft',{...target, decisions}],
+      ['models_save_draft',{...target, changes,confirm:true,approval:'a'.repeat(64)}],
+      ['models_validate',target],
+    ] as const) {
+      const reply=await client.callTool({name,arguments:args});
+      expect(reply.isError,name).not.toBe(true);
+      expect(JSON.parse((reply.content as {text:string}[])[0].text).input).toMatchObject(args);
+    }
+  });
+  it('keeps submitted job IDs when validation is interrupted after admission', async () => {
+    const reply = await client.callTool({
+      name: 'models_validate',
+      arguments: { datasource: project_id, model: 'interrupted', confirm: true, approval: 'a'.repeat(64) },
+    });
+    expect(reply.isError).not.toBe(true);
+    expect(JSON.parse((reply.content as { text: string }[])[0].text)).toMatchObject({
+      interrupted: true, ready: false, error: 'VALIDATION_CHANGED', submitted: ['first'],
+    });
+  });
   it('sends structured metric filters through stdin', async () => {
     const input = {model:'sales',metric:'paid',filters:[{field:'x.name',op:'eq',value:'Test'}]};
     const reply = await client.callTool({name:'metric_query',arguments:input});

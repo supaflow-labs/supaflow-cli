@@ -9,10 +9,16 @@ const download = artifact.slice(artifact.indexOf('export function downloadArtifa
 const operations = app('lib/api/publishedMetrics.ts').replace(/^import type .* from '@.*$/gm, '')
   .replace("from './query.api'", "from './query.api.js'")
   .replace('const live: Revision =', 'const live: { is_current: boolean; status: string; model: string; version: number; revision_id: string; revision: string; definition: Definition; bindings_current: boolean | null } =');
+const modelValidation = types + app('components/catalog/modelValidation.ts').replace(/^import type .*$/gm,'');
+const modelAuthoring = app('lib/api/modelAuthoring.ts')
+  .replace("from '../../components/catalog/modelValidation'", "from './modelValidation.js'")
+  .replace("from '../../components/catalog/review'", "from './modelValidation.js'").replace(/^import type .* from '@.*$/gm, '')
+  .replace("from './query.api'", "from './query.api.js'");
 const reader = app('lib/api/query.api.ts').slice(app('lib/api/query.api.ts').indexOf('export type QueryCommand'));
-for (const [name, body] of Object.entries({ publishedMetrics: types + operations, 'query.api': guard + download.replace('export function', 'function') + reader })) {
+for (const [name, body] of Object.entries({ modelValidation, modelAuthoring, publishedMetrics: types + operations, 'query.api': guard + download.replace('export function', 'function') + reader })) {
   const target = new URL('../src/lib/' + name + '.ts', import.meta.url);
-  const source = "// Generated from supaflow-app. Run node scripts/sync-metrics.mjs to refresh.\nimport type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';\n" + body;
+  const source = "// Generated from supaflow-app. Run node scripts/sync-metrics.mjs to refresh.\n" +
+    (name === 'modelValidation' ? '' : "import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';\n") + body;
   if (process.argv.includes('--check')) {
     if (readFileSync(target, 'utf8') !== source) throw new Error(name + ' differs from the app');
   } else writeFileSync(target, source);
