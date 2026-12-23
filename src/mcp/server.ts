@@ -21,6 +21,7 @@
 // rereads credentials; the CLI refreshes OAuth tokens without exposing them to MCP.
 
 import { z } from 'zod';
+import { canAuthor, modelTools, type ModelAccess, type ModelTool } from '../lib/modelAuthoring.js';
 import { metricTools } from '../lib/publishedMetrics.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import { dbtInterfaces, dbtFieldSchema, dbtPositionals, dbtFlag, dbtOptionKind } from '../lib/dbtOperations.js';
@@ -677,6 +678,13 @@ const AUTHORING_TOOLS: ToolSpec[] = [
   },
 ];
 export const TOOLS: ToolSpec[] = [
+  ...Object.entries(modelTools).map(([name, spec]): ToolSpec => ({
+    name, description: spec.description, readOnly: spec.readOnly, write: !spec.readOnly,
+    destructive: spec.destructive, timeoutMs: 90000,
+    inputSchema: z.toJSONSchema(spec.inputSchema, { target: 'draft-7', io: 'input' }) as ToolSpec['inputSchema'],
+    jsonStdin: true,
+    build: () => ['models', name.slice(7).replaceAll('_', '-'), '--stdin'],
+  })),
   ...Object.entries(metricTools).map(([name, spec]): ToolSpec => ({
     name, description: spec.description, readOnly: spec.readOnly, write: !spec.readOnly,
     inputSchema: z.toJSONSchema(spec.inputSchema, { target: 'draft-7' }) as ToolSpec['inputSchema'],
@@ -2236,9 +2244,16 @@ export function createServer(era: 'legacy' | 'modern', skills: ServerExtension) 
 
   // Keep the existing low-level tool handlers, including enrollment confirmation.
   server.registerCapabilities({ tools: {} });
-  server.setRequestHandler('tools/list', async () => ({
-    tools: listToolDefinitions(),
-  }));
+  server.setRequestHandler('tools/list', async () => {
+    let access: Partial<ModelAccess> = {};
+    try {
+      access = parseCliJson(await execSupaflowArgv(['models','list','--capabilities','--json'], 15000), 'models list');
+    } catch {
+      // Unauthenticated clients can still discover setup and sign-in tools.
+    }
+    return { tools: listToolDefinitions().filter(t =>
+      !Object.hasOwn(modelTools,t.name) || canAuthor(t.name as ModelTool, access)) };
+  });
 
   server.setRequestHandler('tools/call', async (req, { mcpReq }) => {
     const { name, arguments: args = {} } = req.params;

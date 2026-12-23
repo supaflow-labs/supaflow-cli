@@ -4,10 +4,20 @@ import { once } from 'node:events';
 const args = process.argv.slice(2);
 // Detect the subcommand by content, not position: forwarded global flags
 // (e.g. --supabase-url) may be prepended ahead of the `auth status` tokens.
-if (args.includes('metric') && args.includes('query')) {
+if (args.includes('models') && args.includes('--capabilities')) {
+  const role = process.env.SUPAFLOW_TEST_MODEL_ROLE ?? 'owner';
+  console.log(JSON.stringify({ editor: role !== 'viewer', owner: role === 'owner', validate: role === 'owner' }));
+  process.exit(0);
+}
+if ((args.includes('metric') && args.includes('query')) || (args.includes('models') && args.includes('--stdin'))) {
   let body = '';
   for await (const chunk of process.stdin) body += chunk;
-  console.log(JSON.stringify({ input: JSON.parse(body), argv: args }));
+  const input = JSON.parse(body);
+  if (args.includes('models') && args.includes('validate') && input.model === 'interrupted') {
+    console.log(JSON.stringify({ interrupted: true, ready: false, error: 'VALIDATION_CHANGED', submitted: ['first'] }));
+  } else {
+    console.log(JSON.stringify({ input, argv: args }));
+  }
   process.exit(0);
 }
 if (args.includes('auth') && args.includes('status')) {
