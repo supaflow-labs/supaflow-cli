@@ -20,6 +20,8 @@
 // or the host ~/.supaflow/config.json (OAuth or API key). Each child invocation
 // rereads credentials; the CLI refreshes OAuth tokens without exposing them to MCP.
 
+import { z } from 'zod';
+import { metricTools } from '../lib/publishedMetrics.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import { dbtInterfaces, dbtFieldSchema, dbtPositionals, dbtFlag, dbtOptionKind } from '../lib/dbtOperations.js';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
@@ -98,6 +100,7 @@ interface ToolSpec {
   json?: boolean;
   timeoutMs?: number;
   stdinField?: string;
+  jsonStdin?: boolean;
   inputSchema?: { type: 'object'; [keyword: string]: unknown };
   outputSchema?: Tool['outputSchema'];
   build?: (args: ToolArgs) => string[];
@@ -674,6 +677,12 @@ const AUTHORING_TOOLS: ToolSpec[] = [
   },
 ];
 export const TOOLS: ToolSpec[] = [
+  ...Object.entries(metricTools).map(([name, spec]): ToolSpec => ({
+    name, description: spec.description, readOnly: spec.readOnly, write: !spec.readOnly,
+    inputSchema: z.toJSONSchema(spec.inputSchema, { target: 'draft-7' }) as ToolSpec['inputSchema'],
+    jsonStdin: true,
+    build: () => [...name.split('_'), '--stdin'],
+  })),
   ...dbtInterfaces.map((spec): ToolSpec => {
     const fields = [...spec.required, ...spec.optional];
     return {
@@ -1975,7 +1984,7 @@ async function runSupaflow(spec: ToolSpec, args: ToolArgs, signal: AbortSignal) 
   return execSupaflowArgv(
     argv,
     spec.timeoutMs || 60000,
-    spec.stdinField ? args[spec.stdinField] : undefined,
+    spec.jsonStdin ? JSON.stringify(args) : spec.stdinField ? args[spec.stdinField] : undefined,
     childSignal,
   );
 }

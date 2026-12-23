@@ -1,0 +1,19 @@
+// Keep the standalone bundle independent of a sibling checkout at runtime.
+import { readFileSync, writeFileSync } from 'node:fs';
+const app = file => readFileSync(new URL('../../supaflow-app/src/' + file, import.meta.url), 'utf8');
+const review = app('components/catalog/review.ts');
+const types = review.slice(review.indexOf('export type Field ='), review.indexOf('type Group ='));
+const artifact = app('lib/transformationArtifactApi.ts');
+const guard = artifact.slice(artifact.indexOf('const isSafeArtifactPath'), artifact.indexOf('const decodeArtifact'));
+const download = artifact.slice(artifact.indexOf('export function downloadArtifact'), artifact.indexOf('export const artifactsWithClient'));
+const operations = app('lib/api/publishedMetrics.ts').replace(/^import type .* from '@.*$/gm, '')
+  .replace("from './query.api'", "from './query.api.js'")
+  .replace('const live: Revision =', 'const live: { is_current: boolean; status: string; model: string; version: number; revision_id: string; revision: string; definition: Definition; bindings_current: boolean | null } =');
+const reader = app('lib/api/query.api.ts').slice(app('lib/api/query.api.ts').indexOf('export type QueryCommand'));
+for (const [name, body] of Object.entries({ publishedMetrics: types + operations, 'query.api': guard + download.replace('export function', 'function') + reader })) {
+  const target = new URL('../src/lib/' + name + '.ts', import.meta.url);
+  const source = "// Generated from supaflow-app. Run node scripts/sync-metrics.mjs to refresh.\nimport type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';\n" + body;
+  if (process.argv.includes('--check')) {
+    if (readFileSync(target, 'utf8') !== source) throw new Error(name + ' differs from the app');
+  } else writeFileSync(target, source);
+}

@@ -21,6 +21,7 @@ import { registerConnectorsCommands } from '../src/commands/connectors.js';
 import { registerDatasourcesCommands } from '../src/commands/datasources.js';
 import { registerDocsCommand } from '../src/commands/docs.js';
 import { registerEncryptCommand } from '../src/commands/encrypt.js';
+import { registerMetricCommands } from '../src/commands/metrics.js';
 import { registerJobsCommands } from '../src/commands/jobs.js';
 import { registerPipelinesCommands } from '../src/commands/pipelines.js';
 import { registerProjectsCommands } from '../src/commands/projects.js';
@@ -94,6 +95,7 @@ function cliLeafCommandNames(): string[] {
   registerPipelinesCommands(program);
   registerProjectsCommands(program);
   registerDbtCommands(program);
+  registerMetricCommands(program);
   registerJobsCommands(program);
   registerEncryptCommand(program);
   registerConnectorsCommands(program);
@@ -137,9 +139,9 @@ describe('MCP tool surface', () => {
       '--example.sql',
     ]);
   });
-  it('exposes 92 unique tools', () => {
+  it('exposes 97 unique tools', () => {
     const names = TOOLS.map((t) => t.name);
-    expect(TOOLS.length).toBe(92);
+    expect(TOOLS.length).toBe(97);
     expect(new Set(names).size).toBe(names.length);
   });
 
