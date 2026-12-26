@@ -76,8 +76,8 @@ export const LoadModeValues: LoadMode[] = ["APPEND", "MERGE", "TRUNCATE_AND_LOAD
 export type LoadOptimizationMode = "LATENCY" | "COST" | "ADAPTIVE";
 export const LoadOptimizationModeValues: LoadOptimizationMode[] = ["LATENCY", "COST", "ADAPTIVE"];
 
-export type MetadataSkipReason = "MISSING_CURSOR" | "SCHEMA_EVOLUTION_MODE_BLOCK_ALL" | "SCHEMA_EVOLUTION_MODE_COLUMN_LEVEL_ONLY" | "BREAKING_TYPE_CHANGE" | "UNSUPPORTED_TYPE" | "MISSING_PRIMARY_KEY" | "DELETED_FROM_SOURCE" | "CHANGE_TRACKING_NOT_ENABLED";
-export const MetadataSkipReasonValues: MetadataSkipReason[] = ["MISSING_CURSOR", "SCHEMA_EVOLUTION_MODE_BLOCK_ALL", "SCHEMA_EVOLUTION_MODE_COLUMN_LEVEL_ONLY", "BREAKING_TYPE_CHANGE", "UNSUPPORTED_TYPE", "MISSING_PRIMARY_KEY", "DELETED_FROM_SOURCE", "CHANGE_TRACKING_NOT_ENABLED"];
+export type MetadataSkipReason = "MISSING_CURSOR" | "SCHEMA_EVOLUTION_MODE_BLOCK_ALL" | "SCHEMA_EVOLUTION_MODE_COLUMN_LEVEL_ONLY" | "BREAKING_TYPE_CHANGE" | "UNSUPPORTED_TYPE" | "MISSING_PRIMARY_KEY" | "DELETED_FROM_SOURCE" | "BLOCKED_BY_GOVERNANCE" | "CHANGE_TRACKING_NOT_ENABLED";
+export const MetadataSkipReasonValues: MetadataSkipReason[] = ["MISSING_CURSOR", "SCHEMA_EVOLUTION_MODE_BLOCK_ALL", "SCHEMA_EVOLUTION_MODE_COLUMN_LEVEL_ONLY", "BREAKING_TYPE_CHANGE", "UNSUPPORTED_TYPE", "MISSING_PRIMARY_KEY", "DELETED_FROM_SOURCE", "BLOCKED_BY_GOVERNANCE", "CHANGE_TRACKING_NOT_ENABLED"];
 
 export type NamespaceRulesEnum = "MIRROR_SOURCE" | "DESTINATION_DEFINED" | "FIVETRAN_NAMING";
 export const NamespaceRulesEnumValues: NamespaceRulesEnum[] = ["MIRROR_SOURCE", "DESTINATION_DEFINED", "FIVETRAN_NAMING"];
@@ -396,6 +396,7 @@ export interface FieldMetadata {
   scale: number | null;
   select_expression: string | null;
   selected: boolean | null;
+  sensitive: boolean | null;
   skipped: boolean;
   skipped_reason: MetadataSkipReason | null;
   source_cursor_field: boolean | null;
@@ -405,6 +406,14 @@ export interface FieldMetadata {
   type: any | null;
   unique: boolean | null;
   updateable: boolean | null;
+}
+
+export interface ForeignKey {
+  columns: string[];
+  referenced_catalog: string | null;
+  referenced_columns: string[];
+  referenced_object: string;
+  referenced_schema: string | null;
 }
 
 export interface GetPipelineMetadataMappingRpcResult {
@@ -605,6 +614,7 @@ export interface ObjectMetadata {
   description: string | null;
   field_selection_mode: string | null;
   fields: FieldMetadata[] | null;
+  foreign_keys: ForeignKey[] | null;
   formatted_catalog: string | null;
   formatted_fully_qualified_name: string | null;
   formatted_fully_qualified_schema_name: string | null;
