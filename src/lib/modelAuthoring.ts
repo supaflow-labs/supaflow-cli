@@ -27,6 +27,13 @@ const proposal = {
       z.strictObject({
         path: z.array(z.union([z.string(), z.array(z.string())])),
         decision: z.enum(['accepted', 'declined', 'pending']),
+        options: z.strictObject({
+          confirmed: z.boolean().optional(),
+          name: name.optional(),
+          description: z.string().max(2000).optional(),
+          exclude: z.array(name).optional(),
+          add_dimensions: z.array(name).optional(),
+        }).optional(),
       }),
     )
     .max(200)
@@ -57,7 +64,7 @@ export const modelTools = {
   ),
   models_get: spec(
     'Read a model',
-    'Read the editing head or one revision. Historical review is null. Select datasets, relationships, metrics or review items by section.',
+    'Read the editing head or one revision. Historical review is null. Select datasets, relationships, metrics or review items by section. For review.breakdowns keep the accepted path and send only options.add_dimensions with selected fields or [] to keep the current scope.',
     true,
     {
       ...target,
@@ -68,7 +75,7 @@ export const modelTools = {
   ),
   models_prepare_draft: spec(
     'Preview draft changes',
-    'Supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog: "lake", schema, table} and fields [{name}]. Metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Review removed_paths. Use exact current generation paths and include accepted values in the definition. Omitted decisions persist. Never writes.',
+    'Supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields [{name}]. Metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Review removed_paths. Include accepted structural values. For metrics use metric_offers paths, without SQL. Confirm shared assumptions with the reviewer first. Choose the alternative path for all rows. Set options.confirmed for resolved questions, exclude for unwanted dimensions, name and description for reviewed wording. Preserve unresolved items. Omitted decisions persist. Never writes.',
     true,
     proposal,
   ),
@@ -147,6 +154,7 @@ type Version = {
     baseline?: string;
     binding_issues?: Record<string, string>;
     current_review?: Record<string, unknown>;
+    generation?: { metric_offers?: unknown[] };
     decisions?: Decision[];
     parent?: string;
     review_decision?: boolean;
@@ -168,6 +176,7 @@ type Header = {
 type Check = {
   id: string;
   kind: 'key' | 'join' | 'metric';
+  dataset?: string;
   label: string;
   status: string;
   bytes: number;
@@ -197,7 +206,7 @@ export function modelError(error: unknown) {
   if (message === 'REVIEW_CHANGED')
     return 'REVIEW_CHANGED. Read the current model and preview the changes again.';
   if (
-    /^(ACCESS_DENIED|INVALID_(REQUEST|KEY|RELATIONSHIP|FIELD|METRIC|BINDING|UNDO|REVIEW_DECISION)|MODEL_(CHANGED|ARCHIVED|OWNER_REQUIRED|REQUIRED)|DEFAULT_MODEL_REQUIRED|STALE_BINDING|VALIDATION_CHANGED|CHECKS_REQUIRED|CHECK_RUNNING|REVIEW_REQUIRED|REVISION_CONFLICT|DEPENDENCIES_REQUIRED|NO_QUERY_PROJECT|INSUFFICIENT_CREDITS|INVALID_DEFINITION|INVALID_BASELINE|DUPLICATE_RELATIONSHIP|RESERVED_MODEL_NAME|MODEL_NAME_IN_USE|DRAFT_REQUIRED)$/.test(
+    /^(METRIC_CONFIRMATION_REQUIRED|METRIC_NAME_IN_USE|METRIC_EDIT_CONFLICT|INVALID_METRIC_SCOPE|AMBIGUOUS_METRIC_SCOPE|ACCESS_DENIED|INVALID_(REQUEST|KEY|RELATIONSHIP|FIELD|METRIC|BINDING|UNDO|REVIEW_DECISION)|MODEL_(CHANGED|ARCHIVED|OWNER_REQUIRED|REQUIRED)|DEFAULT_MODEL_REQUIRED|STALE_BINDING|VALIDATION_CHANGED|CHECKS_REQUIRED|CHECK_RUNNING|REVIEW_REQUIRED|REVISION_CONFLICT|DEPENDENCIES_REQUIRED|NO_QUERY_PROJECT|INSUFFICIENT_CREDITS|INVALID_DEFINITION|INVALID_BASELINE|DUPLICATE_RELATIONSHIP|RESERVED_MODEL_NAME|MODEL_NAME_IN_USE|DRAFT_REQUIRED)$/.test(
       message,
     )
   )
@@ -336,13 +345,20 @@ function batches(plan: Plan, all: boolean) {
   const tasks: string[][] = [];
   let scans = 0,
     bytes = 0;
+  let previousBase: string | undefined;
   for (const c of plan.checks) {
     if ((!all && passed(c)) || active(c)) continue;
     const cost = c.kind === 'join' ? 2 : 1;
     if (c.kind === 'metric') {
-      tasks.push([c.id]);
+      const retry = ['failed', 'timed_out', 'cancelled'].includes(c.status);
+      if (!retry && c.dataset && previousBase === c.dataset && tasks[tasks.length - 1].length < 16)
+        tasks[tasks.length - 1].push(c.id);
+      else tasks.push([c.id]);
+      previousBase = retry ? undefined : c.dataset;
+      scans = 0;
       continue;
     }
+    previousBase = undefined;
     if (!scans || scans + cost > 3 || bytes + c.bytes + 100 > 65536) {
       tasks.push([]);
       scans = 0;
@@ -455,7 +471,7 @@ export async function runModelTool(
       editing || (!headId && version.revision_id === generation?.revision_id) ? review : null;
     const selected =
       section === 'review'
-        ? { review: selectedReview }
+        ? { review: selectedReview, ...(selectedReview && { metric_offers: generation?.provenance?.generation?.metric_offers }) }
         : section
           ? {
               [section]: (version.definition[section] ?? []).filter(
@@ -486,7 +502,14 @@ export async function runModelTool(
       metrics: [],
       relationships: [],
     };
-    const { after, removed_paths } = patchDocument(before, a.changes);
+    const { after: proposed, removed_paths } = patchDocument(before, a.changes);
+    const resolves = a.decisions.some(d => d.path.length === 4 && d.path[0] === 'metric') ||
+      a.changes.some(c => c.section === 'relationships' && c.remove);
+    const resolved = resolves ? await rpc<{ definition: Document; decisions: Decision[] }>(client,
+      'preview_model_decisions', { ...expected, p_generation: generation?.revision_id ?? null,
+        p_definition: proposed, p_decisions: a.decisions }) : undefined;
+    if (resolves && !resolved?.definition) throw new Error('REVIEW_CHANGED');
+    const after = resolved?.definition ?? proposed;
     try {
       reviewedDefinition(
         after as unknown as Definition,
@@ -500,23 +523,23 @@ export async function runModelTool(
     }
     const payload = {
       ...expected,
-      p_definition: after,
+      p_definition: proposed,
       p_generation: generation?.revision_id ?? null,
       p_state: header?.state_version ?? null,
       p_decisions: a.decisions,
       p_reviewed_catalog_ids: a.reviewed_catalog_ids ?? null,
     };
-    const approval = approve(payload);
+    const approval = approve(resolved ? { ...payload, resolved } : payload);
     if (tool === 'models_prepare_draft') {
       const decisions_before = current?.provenance?.decisions ?? [];
-      const decisions_after = a.decisions.length
+      const decisions_after = resolved?.decisions ?? (a.decisions.length
         ? await rpc<Decision[]>(client, 'preview_model_decisions', {
             ...expected,
             p_generation: payload.p_generation,
             p_definition: after,
             p_decisions: a.decisions,
           })
-        : decisions_before;
+        : decisions_before);
       return {
         removed_paths,
         decisions_before,
@@ -609,21 +632,20 @@ export async function runModelTool(
         canonical([
           p.revision_id,
           p.review_blocked,
-          p.checks.map((c) => [c.id, c.kind, c.label, c.dependencies, c.bytes]),
+          p.checks.map((c) => [c.id, c.kind, c.label, c.dataset, c.dependencies, c.bytes]),
         ]);
       const reviewed = scope(plan);
       const initial = new Map(plan.checks.map((c) => [c.id, c]));
       for (const scheduled of tasks) {
         if (scope(plan) !== reviewed) throw new Error('VALIDATION_CHANGED');
-        const group = scheduled.filter((id) => {
+        const candidates = scheduled.filter((id) => {
           const c = plan.checks.find((item) => item.id === id)!;
           if (active(c) || (mode === 'missing' && passed(c))) return false;
           if (mode === 'missing' && c.job_id !== initial.get(id)?.job_id)
             throw new Error('VALIDATION_CHANGED');
           return true;
         });
-        if (!group.length) continue;
-        const eligible = group.every(
+        const group = candidates.filter(
           (id) =>
             plan.checks
               .find((c) => c.id === id)
@@ -631,7 +653,7 @@ export async function runModelTool(
                 plan.checks.some((c) => c.id === dep && ['pass', 'partial'].includes(c.status)),
               ) ?? true,
         );
-        if (!eligible) continue;
+        if (!group.length) continue;
         const { job_id } = await rpc<{ job_id: string }>(client, 'semantic_validation', {
           ...expected,
           p_checks: group,

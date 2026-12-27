@@ -1,5 +1,5 @@
 import { Command } from 'commander';
-import { readFileSync } from 'node:fs';
+import { json } from 'node:stream/consumers';
 import { withAuth } from '../lib/middleware.js';
 import { printOutput, formatGetJson } from '../lib/output.js';
 import { CliError, type ErrorCode } from '../lib/errors.js';
@@ -47,7 +47,7 @@ export function registerMetricCommands(program: Command) {
           const input: Record<string, unknown> = {};
           if (options.stdin) {
             if (Object.keys(options).length !== 1) throw new Error('INVALID_REQUEST');
-            Object.assign(input, JSON.parse(readFileSync(0, 'utf8')));
+            Object.assign(input, await json(process.stdin));
           } else {
             for (const [key, value] of Object.entries(options)) {
               const field = key.replace(/[A-Z]/g, (c) => '_' + c.toLowerCase());
