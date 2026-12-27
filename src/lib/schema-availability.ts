@@ -7,6 +7,7 @@ const PERMANENT_SKIP_REASONS = new Set<MetadataSkipReason>([
   // Keep aligned with supaflow-app/src/utils/errorDetection.ts.
   'UNSUPPORTED_TYPE',
   'DELETED_FROM_SOURCE',
+  'BLOCKED_BY_GOVERNANCE',
   'CHANGE_TRACKING_NOT_ENABLED',
 ]);
 

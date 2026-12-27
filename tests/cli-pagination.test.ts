@@ -7,6 +7,14 @@ import {
 import { fetchAllJobObjectDetails } from '../src/commands/jobs.js';
 import { selectionFileObjectFromCatalogRow } from '../src/lib/schema-availability.js';
 
+it('does not preselect objects blocked by policy', () => {
+  const row = {
+    fully_qualified_source_object_name: 'orders',
+    source_metadata: { skipped_reason: 'BLOCKED_BY_GOVERNANCE' },
+  };
+  expect(selectionFileObjectFromCatalogRow(row).selected).toBe(false);
+});
+
 function metadataRow(name: string, sourceMetadata: Record<string, unknown> = {}) {
   return { fully_qualified_source_object_name: name, source_metadata: sourceMetadata };
 }

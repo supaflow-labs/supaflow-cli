@@ -21,6 +21,15 @@ describe('readSchemaMappingFile', () => {
     return p;
   }
 
+  it.each([{ foreign_keys: [] }, { fields: [{ name: 'id', sensitive: false }] }])(
+    'rejects discovery-only attributes %j',
+    (attributes) => {
+      const data = [{ fully_qualified_name: 'orders', selected: true, ...attributes }];
+      const file = writeFile('discovery.json', JSON.stringify(data));
+      expect(() => readSchemaMappingFile(file)).toThrow(/discovery/i);
+    },
+  );
+
   it('accepts a valid raw array with fully_qualified_name', () => {
     const filePath = writeFile('valid.json', JSON.stringify([
       { fully_qualified_name: 'schema.table_a', selected: true, fields: null },
@@ -180,9 +189,11 @@ describe('schemaMappingFromRpcRow', () => {
         selected: true,
         activation_target: { object: 'Account' },
         selected_merge_keys: ['id'],
+        foreign_keys: [],
         fields: [
           {
             name: 'id',
+            sensitive: false,
             selected: true,
             primary_key: true,
             cursor_field: false,

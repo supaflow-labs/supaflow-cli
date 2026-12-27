@@ -166,6 +166,9 @@ export function readSchemaMappingFile(filePath: string): SchemaMapping[] {
         ErrorCode.INVALID_INPUT,
       );
     }
+    if ('foreign_keys' in item || 'foreignKeys' in item || 'sensitive' in item) {
+      throw new CliError(`Item at index ${i} cannot set discovery metadata.`, ErrorCode.INVALID_INPUT);
+    }
     if (item.fields !== null && item.fields !== undefined) {
       if (!Array.isArray(item.fields)) {
         throw new CliError(
@@ -175,6 +178,10 @@ export function readSchemaMappingFile(filePath: string): SchemaMapping[] {
       }
       for (let j = 0; j < (item.fields as unknown[]).length; j++) {
         const field = (item.fields as unknown[])[j];
+        if (field && typeof field === 'object' &&
+            ('sensitive' in field || 'foreign_keys' in field || 'foreignKeys' in field)) {
+          throw new CliError(`Item at index ${i}: fields[${j}] cannot set discovery metadata.`, ErrorCode.INVALID_INPUT);
+        }
         if (!field || typeof field !== 'object') {
           throw new CliError(
             `Item at index ${i} ("${item.fully_qualified_name}"): fields[${j}] is not an object.`,
