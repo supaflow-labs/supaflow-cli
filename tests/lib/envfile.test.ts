@@ -42,6 +42,27 @@ describe('parseEnvFile', () => {
     const result = parseEnvFile(content);
     expect(result).toEqual({ host: '', port: '5432' });
   });
+
+  it('keeps quotes literal and treats each assignment as a separate entry', () => {
+    expect(parseEnvFile('password="abc"\nsecondline=123\nother=\'value\'')).toEqual({
+      password: '"abc"',
+      secondline: '123',
+      other: "'value'",
+    });
+  });
+
+  it('allows dots, hyphens, digits and underscores in connector property names', () => {
+    expect(parseEnvFile('key_1.sub-key = a=b')).toEqual({ 'key_1.sub-key': 'a=b' });
+  });
+
+  it.each(['continuation', '=missingName', 'bad key=value', '}'])(
+    'rejects malformed input on its physical line without echoing %s',
+    (line) => {
+      expect(() => parseEnvFile(`  # comment\r\n\r\nkey=value\r\n${line}\r\n`)).toThrow(
+        /^Line 4 is not a valid KEY=value entry\. For multiline values, use \$\{VAR\}\.$/,
+      );
+    },
+  );
 });
 
 describe('extractHeader', () => {

@@ -427,6 +427,7 @@ export function registerDatasourcesCommands(program: Command): void {
         }
 
         const fileContent = fs.readFileSync(filePath, 'utf-8');
+        const rawValues = parseEnvFile(fileContent);
         const header = extractHeader(fileContent);
         if (!header.connector) {
           throw new CliError(
@@ -444,7 +445,6 @@ export function registerDatasourcesCommands(program: Command): void {
           );
         }
 
-        const rawValues = parseEnvFile(fileContent);
         const envValues = resolveEnvVars(rawValues);
 
         // Step 2: Resolve latest connector version
@@ -1312,6 +1312,7 @@ export function registerDatasourcesCommands(program: Command): void {
           }
 
           const fileContent = fs.readFileSync(filePath, 'utf-8');
+          const rawValues = parseEnvFile(fileContent);
           const header = extractHeader(fileContent);
           if (!header.connector) {
             throw new CliError(
@@ -1343,7 +1344,6 @@ export function registerDatasourcesCommands(program: Command): void {
           if (existingDs.connector_type.toUpperCase() !== header.connector.toUpperCase()) {
             throw new CliError('The file connector must match the saved datasource.', ErrorCode.INVALID_INPUT);
           }
-          const rawValues = parseEnvFile(fileContent);
           const envValues = resolveEnvVars(rawValues);
 
           const properties = await fetchConnectorProperties(supabase, existingDs.connector_version_id);

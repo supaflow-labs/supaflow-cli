@@ -426,7 +426,14 @@ password=
 
 **Step 2: Fill in values and create**
 
-Use `${VAR}` references for secrets (resolved from your shell environment at create time):
+Use one `KEY=value` entry per line. Keys can contain ASCII letters, digits, underscores,
+dots and hyphens. The CLI ignores blank lines and lines starting with `#`.
+Quotes are literal characters. For multiline values such as PEM keys or formatted JSON,
+put the full value in an environment variable and use a single-line `${VAR}` reference.
+If a line is malformed, the CLI reports its line number and stops before rewriting the
+file or submitting credentials.
+
+The CLI resolves these references from your shell environment when creating the datasource.
 
 ```env
 host=db.example.com
@@ -445,7 +452,8 @@ supaflow datasources create --from my_postgres.env
 # Datasource "My Postgres" created. ID: 8a3f1b2c-...
 ```
 
-If you put a plaintext secret in the file, the CLI automatically encrypts it on disk before submission. The file is rewritten with `enc:` prefixed encrypted values so secrets never remain in cleartext.
+Before submission, the CLI replaces single-line plaintext values in sensitive fields with
+`enc:` values in the file. Environment variable references stay in place.
 
 ### Browsing Discovered Objects
 

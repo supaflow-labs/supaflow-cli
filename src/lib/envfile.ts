@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { CliError, ErrorCode } from './errors.js';
 
 export interface EnvHeader {
   name: string | null;
@@ -25,14 +26,19 @@ export interface PropertyGroup {
 
 export function parseEnvFile(content: string): Record<string, string> {
   const result: Record<string, string> = {};
-  for (const line of content.split('\n')) {
+  for (const [index, line] of content.split('\n').entries()) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    const eqIndex = trimmed.indexOf('=');
-    if (eqIndex === -1) continue;
-    const key = trimmed.slice(0, eqIndex).trim();
-    const value = trimmed.slice(eqIndex + 1).trim();
-    result[key] = value;
+    const assignment = /^([\w.-]+)\s*=/.exec(trimmed);
+    if (!assignment) {
+      // A malformed line can contain part of a secret. Never echo it.
+      throw new CliError(
+        `Line ${index + 1} is not a valid KEY=value entry. For multiline values, use \${VAR}.`,
+        ErrorCode.INVALID_INPUT,
+      );
+    }
+    const [prefix, key] = assignment;
+    result[key] = trimmed.slice(prefix.length).trim();
   }
   return result;
 }
