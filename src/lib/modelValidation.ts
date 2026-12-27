@@ -18,8 +18,16 @@ export type Definition = {
 };
 
 
+// Review paths use catalog.schema for warehouse tables. Neither identifier
+// permits a dot. Lake paths keep their existing schema keys.
+export function reviewSchema(source: { catalog: string; schema: string } | { catalog: string; name: string }) {
+  const schema = 'schema' in source ? source.schema : source.name;
+  return source.catalog === 'lake' ? schema : source.catalog + '.' + schema;
+}
+
+export const validWarehouseName = (name: string) => typeof name === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_ $-]*$/.test(name);
 export const validLakeTableName = (name: string) => /^[a-zA-Z0-9_]+$/.test(name);
-const tableId = (d: Dataset) => JSON.stringify([d.source.schema,d.source.table]);
+const tableId = (d: Dataset) => JSON.stringify([d.source?.catalog, d.source?.schema, d.source?.table]);
 
 const integers = new Set(['SHORT', 'INT', 'LONG']);
 
@@ -72,14 +80,19 @@ export function validateDefinition(model: Definition, datasource: string) {
   checkNames(model.datasets, 'table');
   checkNames(model.metrics, 'metric');
   if (model.description !== undefined && typeof model.description !== 'string') throw new Error('Descriptions must be text.');
-  if (new Set(model.datasets.map(d => JSON.stringify([d.source?.schema, d.source?.table]))).size !== model.datasets.length)
+  if (new Set(model.datasets.map(tableId)).size !== model.datasets.length)
     throw new Error('Include each physical table only once.');
   const links = model.relationships === undefined ? [] : model.relationships;
   checkNames(links, 'relationship');
   for (const d of model.datasets) {
-    if (d.source?.datasource_id !== datasource || d.source.catalog !== 'lake' || typeof d.source.schema !== 'string' ||
+    if (d.source?.datasource_id !== datasource || typeof d.source.schema !== 'string' ||
         typeof d.source.table !== 'string' || !d.source.table) throw new Error('Use a table from this destination for ' + d.name + '.');
-    if (!validLakeTableName(d.source.table)) throw new Error('Lake table names can contain only letters, numbers and underscores. Check ' + d.name + '.');
+    if (d.source.catalog === 'lake') {
+      if (!validLakeTableName(d.source.table)) throw new Error('Lake table names can contain only letters, numbers and underscores. Check ' + d.name + '.');
+    } else if (![d.source.catalog, d.source.schema, d.source.table].every(validWarehouseName)
+        || d.source.schema.toLowerCase() === 'information_schema') {
+      throw new Error('Use a discovered catalog, schema and table for ' + d.name + '.');
+    }
     checkNames(d.fields, 'column in ' + d.name);
     if (!d.fields.length || (d.primary_key !== undefined && !names(d.primary_key)) ||
         (d.unique_keys !== undefined && (!Array.isArray(d.unique_keys) || !d.unique_keys.every(names)))) throw new Error('Check fields and keys on ' + d.name + '.');

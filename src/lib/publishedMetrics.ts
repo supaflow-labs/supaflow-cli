@@ -35,7 +35,7 @@ const selection = { model: name, metric: name };
 export const metricTools = {
   metrics_search: {
     title: 'Find published metrics', readOnly: true,
-    description: 'Search visible published names and descriptions for free. Try short terms, then omit keywords and browse every page before ruling out a match. Describe candidates before spending credits.',
+    description: 'Search visible published names and descriptions for free. Try words from the reviewed name or description in any order. Ask when several definitions fit. Then omit keywords and browse every page before ruling out a match. Describe candidates before spending credits.',
     inputSchema: z.strictObject({ keywords: z.string().max(512).optional(), page: z.int().positive().optional() }),
   },
   metrics_describe: {
@@ -45,7 +45,7 @@ export const metricTools = {
   },
   metric_query: {
     title: 'Run a published metric', readOnly: false,
-    description: 'Billable managed Lake query. Pin the described revision. Use allowed fields and explicit UTC ranges (gte inclusive, lt exclusive). Poll query_results. On stale revision describe again and ask before rerunning. Never retry as SQL. Direct warehouse questions to warehouse tools.',
+    description: 'Run a billable Supaflow metric query on its published destination. Pin the described revision. Use allowed fields and explicit UTC ranges (gte inclusive, lt exclusive). Poll query_results. On stale revision describe again and ask before rerunning. Never retry as SQL.',
     inputSchema: z.strictObject({ ...selection, revision: name.optional(), dimensions: z.array(dimension).optional(),
       filters: z.array(filter).optional(), limit: rows.optional(),
       order_by: z.array(z.strictObject({ field: name, direction: z.enum(['asc', 'desc']) })).optional() }),
@@ -112,12 +112,14 @@ function describeFields(doc: Definition, pub: Publication, revision: string, cur
     const type = f?.canonical_type ?? (f?.dimension?.is_time ? 'LOCALDATE' : 'UNKNOWN');
     const date = ['LOCALDATE', 'LOCALDATETIME', 'INSTANT'].includes(type);
     const operators = date ? ['eq','in','gte','lt'] :
-      ['BOOLEAN','SHORT','INT','LONG','STRING','UNKNOWN'].includes(type) ? ['eq','in'] : [];
+      ['BOOLEAN','SHORT','INT','LONG','STRING','UNKNOWN'].includes(type) ||
+      (type === 'BIGDECIMAL' && f?.scale === 0) ? ['eq','in'] : [];
     return { field, type, description: f?.description, operators: filters.includes(field) ? operators : [],
       utc_grains: date && dimensions.includes(field) ? grain.options : [], date };
   });
   return { model: pub.model, display_name: pub.display_name, publication: pub.publication, revision,
-    metric: m.name, description: m.description ?? null, population: base?.description || m.description || null,
+    metric: m.name, description: m.description ?? null, population: [base?.description, m.description]
+      .filter((text, i, all) => text && all.indexOf(text) === i).join(' · ') || null,
     base_table: base?.source?.table ?? m.dataset, grain: base?.primary_key ?? base?.unique_keys?.[0] ?? null,
     allowed_dimensions: dimensions, allowed_filters: filters, allowed_joins: m.allowed_joins ?? [],
     joins: (doc.relationships ?? []).filter(r => r.name && m.allowed_joins?.includes(r.name))
@@ -135,7 +137,7 @@ const advice: Record<string, string> = {
   UNKNOWN_MODEL: 'Browse visible published models.', UNKNOWN_METRIC: 'Describe an available metric.',
   DUPLICATE_LOOKUP_KEY: 'Ask an editor to remove duplicate lookup keys.',
   JOIN_TYPE_MISMATCH: 'Ask an editor to align the key types.',
-  INVALID_BINDING: 'Check approved bindings with an editor.',
+  INVALID_BINDING: 'Check the approved bindings and metric expression with an editor.',
   READ_ONLY_REQUIRED: 'Only a single read-only SELECT is supported.',
   QUERY_FAILED: 'The job failed. Review the query before any further action.',
   TEMPORARY_UPSTREAM_FAILURE: 'Status is unknown. Retry reads only. Never repeat a submission to check progress.',
