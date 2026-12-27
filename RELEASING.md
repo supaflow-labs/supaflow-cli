@@ -54,6 +54,24 @@ For legacy partial releases made by the old direct-push script, preserve the rel
 
 Verify the exact npm version and default dist-tag, the remote release tag pointing to the checked commit, and the clean local checkout. Main may advance through other reviewed PRs after publication; the tag remains bound to the release commit. Record PR, commit, package version and tag evidence without credentials. No automated npm publication is configured by the PR-check workflow.
 
+## 5. Update the CLI documentation pin
+
+After verifying the published package, prepare a separate documentation change in `supaflow-www`. On a task branch, set `VERSION` to the exact stable version verified above and run these commands from the website root.
+
+```bash
+npm install --save-dev --save-exact --ignore-scripts "@getsupaflow/cli@${VERSION}"
+npm run generate:cli-docs
+npm run check:cli-docs
+npm run verify:seo
+npm audit
+```
+
+Review the dependency and lockfile diff, both generated references and the guides under `docs-src/docs/01-getting-started/cli/`. The automated check validates command names, options and required positional arguments across `docs-src/docs`. Review credential handling, permissions and destructive actions against the published package. The generator uses simulated model permissions for discovery, so verify the access labels when those permissions change.
+
+When the published CLI first rejects malformed datasource lines, update the 0.14.0 warning in `datasources.mdx` with the pin. Keep the single-line rule and the warning about continuation lines that look like `KEY=value`.
+
+Update examples and add guides for newly released workflows. Follow the website's review and publication rules. The daily release check flags a newer npm version without updating the site.
+
 ## Local authoring preview
 
 To test unpublished toolchain and testkit changes, use a trusted platform
