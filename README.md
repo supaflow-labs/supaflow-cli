@@ -420,20 +420,34 @@ database=
 # Username (required)
 username=
 # Password (required, sensitive)
-# Use ${VAR} to avoid storing secrets in this file
+# Single-line values only. For PEM keys or multiline JSON, use ${VAR}.
+# To encrypt a single-line value here, run: supaflow encrypt --file <this-file>
 password=
 ```
 
 **Step 2: Fill in values and create**
 
-Use one `KEY=value` entry per line. Keys can contain ASCII letters, digits, underscores,
-dots and hyphens. The CLI ignores blank lines and lines starting with `#`.
-Quotes are literal characters. For multiline values such as PEM keys or formatted JSON,
-put the full value in an environment variable and use a single-line `${VAR}` reference.
-If a line is malformed, the CLI reports its line number and stops before rewriting the
-file or submitting credentials.
+> **Each value must fit on one line.** Do not paste a PEM key or formatted JSON into
+> this file. Quotes do not make a value multiline. The CLI keeps them as part of the value.
 
-The CLI resolves these references from your shell environment when creating the datasource.
+For a multiline secret, load it into an environment variable in your shell.
+
+```bash
+export PRIVATE_KEY="$(cat key.pem)"
+```
+
+Reference the variable in the generated env file.
+
+```env
+privateKey=${PRIVATE_KEY}
+```
+
+The CLI rejects malformed lines before changing the file or submitting datasource
+credentials. It cannot detect a continuation line that itself looks like `KEY=value`,
+so check that each value is on one line. Keys can contain ASCII letters, digits,
+underscores, dots and hyphens. The CLI ignores blank lines and lines starting with `#`.
+
+For the PostgreSQL example above, use shell variables for the username and password.
 
 ```env
 host=db.example.com
@@ -488,17 +502,21 @@ supaflow datasources delete <identifier>           # Soft delete
 
 ### Encrypting Sensitive Values
 
-Encrypt a single value or all sensitive fields in an env file:
+Encrypt a single value or sensitive fields in an env file.
 
 ```bash
 # Encrypt one value
 supaflow encrypt "my-secret"
 # Output: enc:eyJ2IjoxLC...
 
-# Encrypt all sensitive fields in an env file
+# Encrypt single-line plaintext values in sensitive fields
 supaflow encrypt --file my_postgres.env
 # Encrypted 1 sensitive field in my_postgres.env (password)
 ```
+
+`encrypt --file` encrypts single-line plaintext values in sensitive fields. It does not
+encrypt `${VAR}` references, comments or fields that are not marked sensitive. Check the
+file before sharing or committing it.
 
 The `enc:` prefix is recognized by `datasources create` and `datasources edit` -- encrypted values are passed through to the server without re-encryption.
 
