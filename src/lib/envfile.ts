@@ -134,7 +134,8 @@ export function writeEnvFile(
       lines.push(`# ${prop.label} (${annotations.join(', ')})`);
       if (prop.sensitive) {
         lines.push(
-          `# Use \${VAR} to avoid storing secrets in this file, or run: supaflow encrypt --file <this-file>`,
+          '# Single-line values only. For PEM keys or multiline JSON, use ${VAR}.',
+          '# To encrypt a single-line value here, run: supaflow encrypt --file <this-file>',
         );
       }
       const defaultStr = prop.defaultValue != null ? String(prop.defaultValue) : '';

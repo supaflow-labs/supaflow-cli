@@ -196,4 +196,27 @@ describe('writeEnvFile', () => {
     expect(content).toContain('(optional');
     expect(content).toContain('values: disable|allow|prefer|require');
   });
+
+  it('places the single-line warning immediately above each sensitive field only', () => {
+    const filePath = path.join(TEST_DIR, 'test.env');
+    const properties = ['privateKey', 'host', 'password'].map((name) => ({
+      name,
+      label: name,
+      required: true,
+      defaultValue: null,
+      enumValues: null,
+      sensitive: name !== 'host',
+      hidden: false,
+    }));
+    writeEnvFile(filePath, 'test', 'test', 'Test', [{ name: 'Connection', properties }]);
+    const content = fs.readFileSync(filePath, 'utf-8');
+    const hint = [
+      '# Single-line values only. For PEM keys or multiline JSON, use ${VAR}.',
+      '# To encrypt a single-line value here, run: supaflow encrypt --file <this-file>',
+    ].join('\n');
+    expect(content).toContain(`${hint}\nprivateKey=`);
+    expect(content).toContain(`${hint}\npassword=`);
+    expect(content).toContain('# host (required)\nhost=');
+    expect(parseEnvFile(content)).toEqual({ privateKey: '', host: '', password: '' });
+  });
 });
