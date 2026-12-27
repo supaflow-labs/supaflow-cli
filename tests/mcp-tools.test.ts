@@ -486,7 +486,20 @@ describe('preview limit + selection + plan binding', () => {
   });
 });
 
-describe('MCP new-datasource role forwarding', () => {
+describe('MCP datasource env files', () => {
+  it.each(['init', 'get', 'create', 'edit'])('explains multiline secrets at %s', (action) => {
+    const description = defByName.get('datasources_' + action)!.description;
+    expect(description).toContain('PEM');
+    expect(description).toContain('${VAR}');
+    if (action === 'create' || action === 'edit') {
+      expect(description).toMatch(/same terminal/i);
+      const operation = action === 'edit' ? 'edit <identifier>' : 'create';
+      expect(description).toContain(`--workspace <workspace-id> datasources ${operation} --from <file>`);
+      const args = { from_file: 'source.env', ...(action === 'edit' && { identifier: 'source' }) };
+      expect(() => buildSupaflowArgv('datasources_' + action, { ...args, env: {} })).toThrow();
+    }
+  });
+
   it('passes source role through init and create', () => {
     expect(
       buildSupaflowArgv('datasources_init', {

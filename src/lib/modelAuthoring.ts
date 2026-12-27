@@ -64,7 +64,7 @@ export const modelTools = {
   ),
   models_get: spec(
     'Read a model',
-    'Read the editing head or one revision. Historical review is null. Select datasets, relationships, metrics or review items by section. For review.breakdowns keep the accepted path and send only options.add_dimensions with selected fields or [] to keep the current scope.',
+    'Read the editing head or one revision. Use section="review" on the current head (omit revision_id) for metric_offers and review.breakdowns. Historical review is null. Other sections are datasets, relationships and metrics. For new breakdowns keep the accepted path and send only options.add_dimensions. A subset or [] marks the entire offer reviewed. [] keeps current scope. To defer any sibling, omit the whole decision.',
     true,
     {
       ...target,
@@ -75,7 +75,7 @@ export const modelTools = {
   ),
   models_prepare_draft: spec(
     'Preview draft changes',
-    'Supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields [{name}]. Metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Review removed_paths. Include accepted structural values. For metrics use metric_offers paths, without SQL. Confirm shared assumptions with the reviewer first. Choose the alternative path for all rows. Set options.confirmed for resolved questions, exclude for unwanted dimensions, name and description for reviewed wording. Preserve unresolved items. Omitted decisions persist. Never writes.',
+    'Supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields [{name}]. Authored metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Review removed_paths and metric_scope_losses. Include accepted structural values. For generated metrics use exact metric_offers paths without SQL. Use alternative.path only for an approved all-row population. Set options.confirmed only after the reviewer resolves the questions, exclude for unwanted dimensions, name and description for reviewed wording. Omit unresolved decisions. Never writes.',
     true,
     proposal,
   ),
@@ -88,7 +88,7 @@ export const modelTools = {
   ),
   models_revert_draft: spec(
     'Undo or discard a draft',
-    'Inspect decision_changes and definition loss. proposal_changed means the decision applies to a different suggestion. Undo only your latest eligible decision batch. Discard removes the shared draft.' +
+    'Inspect decision_changes and definition loss. reopened_dimensions need a new review even if the definition is unchanged. proposal_changed means the decision applies to a different suggestion. Undo only your latest eligible decision batch. Discard removes the shared draft.' +
       review,
     false,
     { ...target, action: z.enum(['undo', 'discard']), ...confirm },
@@ -132,18 +132,23 @@ export type ModelAccess = {
   destinations: string[];
 };
 type Item = Record<string, unknown> & { name: string };
+type Metric = Item & Definition['metrics'][number];
 type Document = Record<string, unknown> & {
   name: string;
   datasets: Item[];
   relationships?: Item[];
-  metrics: Item[];
+  metrics: Metric[];
 };
 type Decision = {
   path: (string | string[])[];
   decision: string;
   fingerprint?: string;
   generation_id?: string;
+  name?: string;
+  reviewed_dimensions?: string[];
+  excluded?: string[];
 };
+type Offer = { path: Decision['path']; metric: Metric; alternative?: { path: Decision['path'] } };
 type Version = {
   status: string;
   revision_id: string;
@@ -154,7 +159,7 @@ type Version = {
     baseline?: string;
     binding_issues?: Record<string, string>;
     current_review?: Record<string, unknown>;
-    generation?: { metric_offers?: unknown[] };
+    generation?: { metric_offers?: Offer[] };
     decisions?: Decision[];
     parent?: string;
     review_decision?: boolean;
@@ -273,11 +278,11 @@ function patchDocument(before: Document, changes: z.infer<typeof edit>[]) {
         const dimension = (entry[key] ??= {}) as Record<string, unknown>;
         merge(dimension, value as Record<string, unknown>, [...path, key]);
       } else if (value === null) {
-        if (Object.hasOwn(entry, key)) removed_paths.push([...path, key]);
+        if (Object.hasOwn(entry, key) && !isMetricScope(path, key)) removed_paths.push([...path, key]);
         delete entry[key];
       } else {
         if (
-          Array.isArray(prior) &&
+          !isMetricScope(path, key) && Array.isArray(prior) &&
           prior.some(
             (v) => !Array.isArray(value) || !value.some((w) => canonical(v) === canonical(w)),
           )
@@ -316,23 +321,138 @@ function patchDocument(before: Document, changes: z.infer<typeof edit>[]) {
   return { after: next, removed_paths };
 }
 
-function decisionChanges(before: Decision[], after: Decision[]) {
+const permissions = ['allowed_joins', 'allowed_dimensions', 'allowed_filters'] as const;
+function isMetricScope(path: string[], key: string) {
+  return path[0] === 'metrics' && permissions.some(field => field === key);
+}
+
+function difference(before: string[] = [], after: string[] = []) {
+  const kept = new Set(after);
+  return before.filter(value => !kept.has(value));
+}
+
+// Match the adoption in resolve_metric_reviews before comparing permissions.
+// A key change can retire the old offer even when the calculation is unchanged.
+function resolvedMetricsByPriorName(
+  proposed: Document,
+  prior: Decision[],
+  choices: Decision[],
+  resolved: { definition: Document; decisions: Decision[] } | undefined,
+  offers: Offer[] = [],
+): Map<string, Metric | undefined> {
+  const draft = new Map(proposed.metrics.map(m => [m.name, m]));
+  if (!resolved) return draft;
+  const next = new Map(resolved.definition.metrics.map(m => [m.name, m]));
+  // Explicit deletions are already reported, even if a new metric takes the name.
+  const matches = new Map(proposed.metrics.map(m => [m.name, next.get(m.name)]));
+  const decisions = new Map(resolved.decisions.map(d => [canonical(d.path), d]));
+  const active = new Map<string, string>();
+  for (const offer of offers) {
+    const key = canonical(offer.path);
+    active.set(key, key);
+    if (offer.alternative) active.set(canonical(offer.alternative.path), key);
+  }
+  const byPath = new Map<string, Decision>();
+  const retired = new Map<string, string | null>();
+  const calculation = (path: Decision['path'], m: Metric) =>
+    canonical([path[1], path[2], m.dataset, m.expression]);
+  for (const d of prior) {
+    if (d.path?.[0] !== 'metric' || d.path.length !== 4) continue;
+    const path = canonical(d.path);
+    byPath.set(active.get(path) ?? path, d);
+    if (active.has(path) || decisions.has(path) || d.decision !== 'accepted' || !d.name) continue;
+    const metric = draft.get(d.name);
+    if (!metric) continue;
+    const key = calculation(d.path, metric);
+    retired.set(key, retired.has(key) ? null : d.name);
+  }
+
+  // SQL processes choices in request order, then sorts the returned decisions.
+  // A retired adoption can be used only once, even for identical calculations.
+  for (const choice of choices) {
+    if (choice.path[0] !== 'metric' || choice.path.length !== 4 || choice.decision !== 'accepted')
+      continue;
+    const path = canonical(choice.path);
+    const decision = decisions.get(path);
+    if (decision?.decision !== 'accepted' || !decision.name) continue;
+    const metric = next.get(decision.name);
+    if (!metric) continue;
+    const previous = byPath.get(active.get(path) ?? path);
+    const key = calculation(choice.path, metric);
+    if (previous && previous.decision !== 'accepted') continue;
+    const name = previous ? previous.name : retired.get(key);
+    if (name === null) throw new Error('METRIC_EDIT_CONFLICT');
+    if (!previous) retired.delete(key);
+    if (!name || name === decision.name) continue;
+    // A different population or an authored expression can keep the old
+    // metric and add a second one. That is not a rename.
+    const saved = draft.get(name);
+    if (saved && calculation(choice.path, saved) === key) matches.set(name, metric);
+  }
+  return matches;
+}
+
+// Resolution can narrow permissions even when the patch only removed a link.
+function metricScopeLosses(
+  before: Document,
+  resolvedMetrics: Map<string, Metric | undefined>,
+  removedPaths: string[][],
+) {
+  return before.metrics.flatMap(previous => {
+    const current = resolvedMetrics.get(previous.name);
+    if (!current) return [];
+    if (current.name !== previous.name) removedPaths.push(['metrics', previous.name]);
+    const [joins, dimensions, filters] = permissions.map(field => {
+      // An omitted filter list inherits dimensions. An empty one grants none.
+      const scope = (m: Metric) => m[field] ?? (field === 'allowed_filters' ? m.allowed_dimensions : []);
+      const lost = difference(scope(previous), scope(current));
+      if (lost.length || (field in previous && !(field in current))) {
+        removedPaths.push(['metrics', previous.name, field]);
+      }
+      return lost;
+    });
+    return joins.length || dimensions.length || filters.length
+      ? [{ metric: current.name, joins, dimensions, filters, requires_revalidation: true }]
+      : [];
+  });
+}
+
+function decisionChanges(before: Decision[], after: Decision[], restored: Document | null, offers: Offer[] = []) {
   const index = (list: Decision[]) => new Map(list.map((d) => [canonical(d.path), d]));
   const previous = index(before),
     next = index(after);
+  const offered = new Map<string, string[]>();
+  for (const offer of offers) {
+    const dimensions = offer.metric.allowed_dimensions ?? [];
+    offered.set(canonical(offer.path), dimensions);
+    if (offer.alternative) offered.set(canonical(offer.alternative.path), dimensions);
+  }
+  const granted = new Map(restored?.metrics.map(m => [m.name, m.allowed_dimensions]));
   return Array.from(new Set(Array.from(previous.keys()).concat(Array.from(next.keys())))).flatMap(
     (key) => {
       const a = previous.get(key),
         b = next.get(key);
       const proposalChanged =
         !!a?.fingerprint && !!b?.fingerprint && a.fingerprint !== b.fingerprint;
-      if (a?.decision === b?.decision && !proposalChanged) return [];
+      const prior = a?.reviewed_dimensions ?? a?.excluded;
+      const current = b?.reviewed_dimensions ?? b?.excluded;
+      const removed = difference(prior, current);
+      const added = difference(current, prior);
+      const scopeChanged = removed.length || added.length;
+      if (a?.decision === b?.decision && !proposalChanged && !scopeChanged) return [];
       return [
         {
           path: (a ?? b)!.path,
           before: a?.decision ?? 'pending',
           after: b?.decision ?? 'pending',
           ...(proposalChanged && { proposal_changed: true }),
+          ...(scopeChanged && {
+            reviewed_dimensions_removed: removed,
+            reviewed_dimensions_added: added,
+            reopened_dimensions: b?.decision === 'accepted' && b.name && granted.has(b.name)
+              ? difference(removed, granted.get(b.name)).filter(d => offered.get(key)?.includes(d))
+              : [],
+          }),
         },
       ];
     },
@@ -540,8 +660,13 @@ export async function runModelTool(
             p_decisions: a.decisions,
           })
         : decisions_before);
+      const metrics = resolvedMetricsByPriorName(
+        proposed, decisions_before, a.decisions, resolved, generation?.provenance?.generation?.metric_offers,
+      );
+      const metric_scope_losses = metricScopeLosses(before, metrics, removed_paths);
       return {
         removed_paths,
+        metric_scope_losses,
         decisions_before,
         decisions_after,
         ...context,
@@ -579,7 +704,9 @@ export async function runModelTool(
         ...context,
         decisions_before,
         decisions_after,
-        decision_changes: decisionChanges(decisions_before, decisions_after),
+        decision_changes: decisionChanges(
+          decisions_before, decisions_after, restored?.definition ?? null, generation?.provenance?.generation?.metric_offers,
+        ),
         action: a.action,
         shared_draft: current.definition,
         after: restored?.definition ?? null,

@@ -677,6 +677,12 @@ const AUTHORING_TOOLS: ToolSpec[] = [
     },
   },
 ];
+
+const datasourceEnvGuidance =
+  'One line per env value. For PEM keys or multiline JSON, have the user enter an unquoted ${VAR} reference. Never request or read the secret.';
+const datasourceShellHandoff = (action: 'create' | 'edit <identifier>') =>
+  `${datasourceEnvGuidance} MCP cannot see later shell exports. If the file references a shell variable, skip this tool. Have the user run supaflow --workspace <workspace-id> datasources ${action} --from <file> in the same terminal as the export, then verify by ID.`;
+
 export const TOOLS: ToolSpec[] = [
   ...Object.entries(modelTools).map(([name, spec]): ToolSpec => ({
     name, description: spec.description, readOnly: spec.readOnly, write: !spec.readOnly,
@@ -807,7 +813,8 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'datasources_get',
     description:
-      'Get datasource details by UUID or api_name, including supported_source_object_count (available objects) and total_source_object_count; null means not counted yet, zero means empty. Pass output_file to export a host-side env file for datasources_edit. Sensitive values are stored encrypted and export as `enc:` envelopes, never cleartext, so the exported file contains no plaintext secrets.',
+      'Get datasource details by UUID or api_name, including supported_source_object_count (available objects) and total_source_object_count. Null means not counted yet, zero means empty. Use output_file to export the full env file for datasources_edit. Preserve unchanged enc: values. ' +
+      datasourceEnvGuidance,
     readOnly: false,
     inputSchema: {
       type: 'object',
@@ -816,7 +823,7 @@ export const TOOLS: ToolSpec[] = [
         output_file: {
           type: 'string',
           description:
-            'Host path for exported env file used by datasources_edit. Sensitive fields are written as `enc:` encrypted envelopes, never cleartext -- safe to write to disk.',
+            'Private host path for the edit file. Keep the exported configuration and encrypted values out of chat.',
         },
       },
       required: ['identifier'],
@@ -1234,7 +1241,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'datasources_init',
     description:
-      'Scaffold a .env file for a new datasource (writes a template; you fill in credentials).',
+      'Write a new datasource env template for the user to fill in locally. ' + datasourceEnvGuidance,
     write: true,
     inputSchema: {
       type: 'object',
@@ -1264,7 +1271,8 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'datasources_create',
     description:
-      'Create a datasource from a (user-prepared) env file; saves a draft, then tests the saved connection.',
+      'Create from a user-prepared env file. Saves a draft, then tests the saved connection. ' +
+      datasourceShellHandoff('create'),
     write: true,
     timeoutMs: 330000,
     inputSchema: {
@@ -1285,7 +1293,8 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'datasources_edit',
     description:
-      'Update settings from an env file. Disabled datasources save without testing. Other edits require a passing connection test.',
+      'Replace settings from a full exported env file. Preserve unchanged enc: values. Disabled datasources save without testing. Other edits require a passing connection test. ' +
+      datasourceShellHandoff('edit <identifier>'),
     write: true,
     timeoutMs: 330000,
     inputSchema: {
