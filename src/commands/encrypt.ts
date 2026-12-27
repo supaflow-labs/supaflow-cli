@@ -25,6 +25,7 @@ export function registerEncryptCommand(program: Command): void {
           }
 
           const fileContent = fs.readFileSync(filePath, 'utf-8');
+          parseEnvFile(fileContent);
           const header = extractHeader(fileContent);
           if (!header.connector) {
             throw new CliError(
@@ -50,8 +51,7 @@ export function registerEncryptCommand(program: Command): void {
               .map((p) => p.name),
           );
 
-          // Parse, encrypt sensitive values, rewrite
-          const envValues = parseEnvFile(fileContent);
+          // Encrypt sensitive values and rewrite the validated file.
           const encrypted: string[] = [];
           const lines = fileContent.split('\n');
           const newLines: string[] = [];
@@ -82,9 +82,6 @@ export function registerEncryptCommand(program: Command): void {
               newLines.push(line);
             }
           }
-
-          // Suppress unused variable warning
-          void envValues;
 
           fs.writeFileSync(filePath, newLines.join('\n'), 'utf-8');
 

@@ -137,11 +137,12 @@ afterEach(() => {
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
+function datasourceFile(value: string): string {
+  return `# Supaflow Datasource: test\n# Connector: BIGQUERY\nserviceAccountKey=${value}\n`;
+}
+
 async function run(action: string, value: string): Promise<void> {
-  fs.writeFileSync(
-    file,
-    `# Supaflow Datasource: test\n# Connector: BIGQUERY\nserviceAccountKey=${value}\n`,
-  );
+  fs.writeFileSync(file, datasourceFile(value));
   const program = new Command().exitOverride();
   registerDatasourcesCommands(program);
   registerEncryptCommand(program);
@@ -189,6 +190,38 @@ it('prints the saved state when creating in text mode', async () => {
 });
 
 describe.each(['create', 'edit', 'encrypt'])('%s FILE contract', (action) => {
+  it.each([true, false])('rejects pasted PEM before any credential handling (json=%s)', async (json) => {
+    mocks.json = json;
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    // Even when padding looks like an assignment, the footer invalidates the whole file.
+    const pem = '-----BEGIN PRIVATE KEY-----\nZZlastZZ=\n-----END PRIVATE KEY-----';
+    await expect(run(action, pem)).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: 'Line 5 is not a valid KEY=value entry. For multiline values, use ${VAR}.',
+    });
+    expect(fs.readFileSync(file, 'utf8')).toBe(datasourceFile(pem));
+    expect(mocks.supabase.rpc).not.toHaveBeenCalled();
+    expect(mocks.supabase.from).not.toHaveBeenCalled();
+    expect(console.log).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(stderr).not.toHaveBeenCalled();
+  });
+
+  it('preserves a reference to a multiline value', async () => {
+    const pem = '-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n';
+    vi.stubEnv('TEST_PEM', pem);
+    await run(action, '${TEST_PEM}');
+    expect(fs.readFileSync(file, 'utf8')).toBe(datasourceFile('${TEST_PEM}'));
+    expect(mocks.supabase.rpc).not.toHaveBeenCalledWith('encrypt_with_fingerprint', expect.anything());
+    if (action !== 'encrypt') {
+      const save = action === 'create' ? mocks.query.insert : mocks.query.update;
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ configs: { serviceAccountKey: Buffer.from(pem).toString('base64') } }),
+      );
+    }
+  });
+
   it.each([
     ['raw JSON', RAW],
     ['existing Base64', BASE64],
