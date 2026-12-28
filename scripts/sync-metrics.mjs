@@ -17,6 +17,7 @@ const operations = app('lib/api/publishedMetrics.ts').replace(/^import type .* f
   .replace('const live: Revision =', 'const live: { is_current: boolean; status: string; model: string; version: number; revision_id: string; revision: string; definition: Definition; bindings_current: boolean | null } =');
 const modelValidation = types + app('components/catalog/modelValidation.ts').replace(/^import type .*$/gm,'');
 const modelAuthoring = app('lib/api/modelAuthoring.ts')
+  .replace("import('../ossie/interchange')", "import('../ossie/interchange.js')")
   .replace("from '../../components/catalog/modelValidation'", "from './modelValidation.js'")
   .replace("from '../../components/catalog/review'", "from './modelValidation.js'").replace(/^import type .* from '@.*$/gm, '')
   .replace("from './query.api'", "from './query.api.js'");
@@ -29,6 +30,25 @@ for (const [name, body] of Object.entries({ ...pipelineInputs, modelValidation, 
   const target = new URL('../src/lib/' + name + '.ts', import.meta.url);
   const source = "// Generated from supaflow-app. Run node scripts/sync-metrics.mjs to refresh.\n" +
     (name === 'modelValidation' || name in pipelineInputs ? '' : "import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';\n") + body;
+  if (process.argv.includes('--check')) {
+    if (readFileSync(target, 'utf8') !== source) throw new Error(name + ' differs from the app');
+  } else writeFileSync(target, source);
+}
+
+// Package the pinned adapter, schema and upstream notices together.
+const ossie = {
+  'interchange.ts': app('lib/ossie/interchange.ts')
+    .replace('@/components/catalog/fieldBinding', './fieldBinding.js')
+    .replace('@/components/catalog/review', '../lib/modelValidation.js')
+    .replace('@/components/catalog/modelValidation', '../lib/modelValidation.js'),
+  'fieldBinding.ts': app('components/catalog/fieldBinding.ts').replace('./review', '../lib/modelValidation.js'),
+  'ossie-schema.json': app('lib/ossie/ossie-schema.json'),
+  LICENSE: app('lib/ossie/LICENSE'),
+  NOTICE: app('lib/ossie/NOTICE'),
+};
+for (const [name, body] of Object.entries(ossie)) {
+  const target = new URL('../src/ossie/' + name, import.meta.url);
+  const source = name.endsWith('.ts') ? '// Generated from supaflow-app by sync-metrics.mjs.\n' + body : body;
   if (process.argv.includes('--check')) {
     if (readFileSync(target, 'utf8') !== source) throw new Error(name + ' differs from the app');
   } else writeFileSync(target, source);

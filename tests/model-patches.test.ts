@@ -107,3 +107,28 @@ it('keeps the imported ANSI column binding during unrelated edits', () => {
     'Conflicting expression dialects',
   );
 });
+
+it('exports YAML on stdout, with the portability warning kept separate from the file', async () => {
+  const program = new Command().exitOverride().option('--json');
+  registerMetricCommands(program);
+  const source = { catalog: 'lake', schema: 'sales', table: 'orders', datasource_id: target.datasource };
+  const definition = {
+    format_version: 1, name: target.model, metrics: [],
+    datasets: [{ name: 'orders', source, fields: [{ name: 'order_id', expression: { sql: 'id' } }] }],
+  };
+  rpc.mockResolvedValueOnce({ data: { editor: true, owner: false } })
+    .mockResolvedValueOnce({ data: { models: [{ model: target.model, publication_id: 'live' }] } })
+    .mockResolvedValueOnce({ data: [{ definition, status: 'published', revision_id: 'live' }] });
+  const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await program.parseAsync(['models', 'get', '--datasource', target.datasource, '--model',
+      target.model, '--section', 'ossie'], { from: 'user' });
+    expect(stdout).toHaveBeenCalledWith(expect.stringContaining('sql: id'));
+    expect(stdout).toHaveBeenCalledWith(expect.not.stringContaining(target.datasource));
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('may ignore'));
+  } finally {
+    stdout.mockRestore();
+    stderr.mockRestore();
+  }
+});

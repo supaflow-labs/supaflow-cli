@@ -124,14 +124,12 @@ it.each(['case', 'sf_case'])('filters by %s before paginating even the last page
   expect(result.next_page).toBeNull();
 });
 
-it('never broadens a missing table to every table or accepts a page on other sections', async () => {
-  const result = await read(1, ['missing']);
-  expect(result.metric_offers_total).toBe(0);
-  expect(result.decisions_total).toBe(0);
-  expect(result.metric_offers).toEqual([]);
-  expect(result.decisions).toEqual([]);
-  expect(result.review.accepted).toEqual([]);
-  expect(result.next_page).toBeNull();
+it('reports all unmatched review names even alongside a valid alias', async () => {
+  expect(await read(1, ['oversized'])).toMatchObject({
+    metric_limit: ['oversized'], metric_offers_total: 0, decisions_total: 0, next_page: null,
+  });
+  await expect(read(1, ['missing'])).rejects.toThrow(/UNKNOWN_REVIEW_TABLE.*missing/);
+  await expect(read(1, ['case', 'CASE', 'cas'])).rejects.toThrow(/UNKNOWN_REVIEW_TABLE.*CASE.*cas/);
   await expect(read(2, ['case'], 'datasets')).rejects.toThrow('INVALID_REQUEST');
 });
 

@@ -87,7 +87,8 @@ describe('mergeEnvWithSchema', () => {
     const env = { host: 'localhost', removedProp: 'redacted-test' };
     const { errors } = mergeEnvWithSchema(env, schema);
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toMatch(/unknown property/i);
+    expect(errors[0]).toContain('Unknown property at entry 2');
+    expect(errors[0]).not.toContain('removedProp');
     expect(errors[0]).not.toContain('redacted-test');
   });
 });

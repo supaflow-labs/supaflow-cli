@@ -70,6 +70,11 @@ export function registerMetricCommands(program: Command) {
           const result = authoring
             ? await runModelTool(ctx.supabase, ctx.workspaceId, tool as ModelTool, input)
             : await runMetricTool(ctx.supabase, ctx.workspaceId, tool as MetricTool, input);
+          if (tool === 'models_get' && input.section === 'ossie' && !command.optsWithGlobals().json) {
+            console.error(result.warning);
+            process.stdout.write(String(result.yaml));
+            return;
+          }
           printOutput(formatGetJson(result));
         } catch (e) {
           if (authoring) {
