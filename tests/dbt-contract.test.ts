@@ -56,6 +56,41 @@ it.skipIf(standalone)(
   },
 );
 
+for (const tool of ['dbt_git_commit', 'dbt_git_discard']) {
+  it.each(['expected_working_blob_sha256', 'expected_head_blob_sha256'])(
+    `${tool} requires %s as a hash or explicit null without an Inspector type union`,
+    (field) => {
+      const schema = listToolDefinitions().find((t) => t.name === tool)!.inputSchema;
+      const path = `properties.changes.items.properties.${field}`;
+      expect(schema).not.toHaveProperty(`${path}.type`, expect.any(Array));
+      expect(schema).toHaveProperty(
+        `${path}.anyOf`,
+        expect.arrayContaining([expect.objectContaining({ type: 'string' }), { type: 'null' }]),
+      );
+
+      const args = {
+        project_id: fixtureId,
+        status_token: 'reviewed',
+        ...(tool === 'dbt_git_commit' && { credential_id: fixtureId, message: 'Update orders' }),
+      };
+      const change = {
+        path: 'models/orders.sql',
+        kind: 'upsert',
+        expected_working_blob_sha256: 'a'.repeat(64),
+        expected_head_blob_sha256: 'b'.repeat(64),
+      };
+      const missing: Record<string, unknown> = { ...change };
+      delete missing[field];
+      expect(() => buildSupaflowArgv(tool, { ...args, changes: [missing] })).toThrow(field);
+      const invalid = [false, 42, '', 'a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 'g'.repeat(64)];
+      for (const value of invalid) {
+        const changes = [{ ...change, [field]: value }];
+        expect(() => buildSupaflowArgv(tool, { ...args, changes })).toThrow(field);
+      }
+    },
+  );
+}
+
 it('publishes the app field limits and routes run results through the plural command', () => {
   const defs = listToolDefinitions();
   const schema = (name: string) => defs.find((t) => t.name === name)!.inputSchema.properties;
@@ -109,6 +144,18 @@ it('passes every dbt tool through Commander to the shared API without changing i
         kind: 'upsert',
         expected_working_blob_sha256: '0'.repeat(64),
         expected_head_blob_sha256: null,
+      },
+      {
+        path: 'models/removed.sql',
+        kind: 'delete',
+        expected_working_blob_sha256: null,
+        expected_head_blob_sha256: 'a'.repeat(64),
+      },
+      {
+        path: 'models/modified.sql',
+        kind: 'upsert',
+        expected_working_blob_sha256: 'a'.repeat(64),
+        expected_head_blob_sha256: 'b'.repeat(64),
       },
     ],
     limit: 10,

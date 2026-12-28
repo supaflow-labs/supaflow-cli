@@ -15,10 +15,14 @@ const modelAuthoring = app('lib/api/modelAuthoring.ts')
   .replace("from '../../components/catalog/review'", "from './modelValidation.js'").replace(/^import type .* from '@.*$/gm, '')
   .replace("from './query.api'", "from './query.api.js'");
 const reader = app('lib/api/query.api.ts').slice(app('lib/api/query.api.ts').indexOf('export type QueryCommand'));
-for (const [name, body] of Object.entries({ modelValidation, modelAuthoring, publishedMetrics: types + operations, 'query.api': guard + download.replace('export function', 'function') + reader })) {
+const pipelineInputs = {
+  pipelineConfigInput: app('lib/api/pipelineConfigInput.ts'),
+  pipelineFieldsInput: app('lib/api/pipelineFieldsInput.ts'),
+};
+for (const [name, body] of Object.entries({ ...pipelineInputs, modelValidation, modelAuthoring, publishedMetrics: types + operations, 'query.api': guard + download.replace('export function', 'function') + reader })) {
   const target = new URL('../src/lib/' + name + '.ts', import.meta.url);
   const source = "// Generated from supaflow-app. Run node scripts/sync-metrics.mjs to refresh.\n" +
-    (name === 'modelValidation' ? '' : "import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';\n") + body;
+    (name === 'modelValidation' || name in pipelineInputs ? '' : "import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';\n") + body;
   if (process.argv.includes('--check')) {
     if (readFileSync(target, 'utf8') !== source) throw new Error(name + ' differs from the app');
   } else writeFileSync(target, source);

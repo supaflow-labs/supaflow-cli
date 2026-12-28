@@ -2,6 +2,7 @@ import { shouldShowProperty } from './visibility.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { PropertyGroup } from './envfile.js';
 import { CliError, ErrorCode } from './errors.js';
+import { decodeEnvelope, isEncryptedValue } from './encryption.js';
 import { normalizeFileValue } from './file-value.js';
 import { fetchAllRowsByKey } from './supabase-pagination.js';
 
@@ -143,22 +144,37 @@ export interface MergeResult {
  */
 function coerceValue(value: string, property: ConnectorProperty): unknown {
   if (value === '') return value;
-  // Pre-encrypted values (from `supaflow encrypt`) pass through as-is.
-  // They are base64-encoded encryption envelopes prefixed with "enc:".
-  // The decodeEncryptedValue() function in encryption.ts handles decoding.
-  if (value.startsWith('enc:')) return value;
+  // Check only the wire shape before any write. Keep the original enc: value
+  // so valid exported credentials are never encrypted a second time.
+  if (isEncryptedValue(value)) {
+    if (!property.sensitive && !property.encrypted && !property.password) {
+      throw new CliError(`"${property.name}" does not accept encrypted envelopes.`, ErrorCode.INVALID_INPUT);
+    }
+    let envelope;
+    try {
+      envelope = decodeEnvelope(value);
+    } catch {
+      throw new CliError(`Invalid encrypted envelope for "${property.name}".`, ErrorCode.INVALID_INPUT);
+    }
+    if (
+      !envelope || typeof envelope.v !== 'number' ||
+      typeof envelope.fp !== 'string' || !envelope.fp ||
+      typeof envelope.data !== 'string' || !envelope.data ||
+      Object.keys(envelope).length !== 3
+    ) {
+      throw new CliError(`Invalid encrypted envelope for "${property.name}".`, ErrorCode.INVALID_INPUT);
+    }
+    return value;
+  }
   if (property.inputType === 'FILE' || property.type === 'FILE') {
     return normalizeFileValue(value, property);
   }
   switch (property.type) {
     case 'INTEGER':
+    case 'FLOAT':
     case 'NUMERIC': {
       const n = Number(value);
-      return isNaN(n) ? value : n;
-    }
-    case 'FLOAT': {
-      const f = parseFloat(value);
-      return isNaN(f) ? value : f;
+      return Number.isFinite(n) ? n : value;
     }
     case 'BOOLEAN': {
       const lower = value.toLowerCase();
@@ -184,7 +200,7 @@ export function mergeEnvWithSchema(
 
   // Map env values onto schema, coercing types
   for (const prop of nonOAuth) {
-    if (prop.name in envValues) {
+    if (Object.hasOwn(envValues, prop.name)) {
       merged[prop.name] = coerceValue(envValues[prop.name], prop);
       if (
         role &&
@@ -220,11 +236,11 @@ export function mergeEnvWithSchema(
     }
   }
 
-  // Warn about unknown env keys
-  for (const key of Object.keys(envValues)) {
-    if (!schemaNames.has(key)) {
-      warnings.push(`Ignoring unknown property: "${key}" (not in latest connector version)`);
-    }
+  // Ignoring a typo can silently replace the intended setting with a default.
+  // Only report its position: a malformed secret line can look like a key.
+  const unknown = Object.keys(envValues).findIndex(key => !schemaNames.has(key));
+  if (unknown !== -1) {
+    errors.push(`Unknown property at entry ${unknown + 1}. Check the env file against this connector version.`);
   }
 
   return { merged, warnings, errors };

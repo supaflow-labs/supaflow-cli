@@ -723,6 +723,7 @@ describe('stdio MCP input boundary', () => {
       if (name === 'models_validate') expect(inputSchema.properties).toMatchObject({mode:{default:'missing'}});
     }
     for (const [name,args] of [
+      ['models_get',{...target, section:'review', names:['case'], page:7}],
       ['models_prepare_draft',{...target, changes}],
       ['models_prepare_draft',{...target, decisions}],
       ['models_save_draft',{...target, changes,confirm:true,approval:'a'.repeat(64)}],

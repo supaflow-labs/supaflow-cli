@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { CliError, ErrorCode } from './errors.js';
+import { fieldSelectionError, pipelineFieldsInput } from './pipelineFieldsInput.js';
 
 export interface SchemaMapping {
   fully_qualified_name: string;
@@ -169,27 +170,11 @@ export function readSchemaMappingFile(filePath: string): SchemaMapping[] {
     if ('foreign_keys' in item || 'foreignKeys' in item || 'sensitive' in item) {
       throw new CliError(`Item at index ${i} cannot set discovery metadata.`, ErrorCode.INVALID_INPUT);
     }
-    if (item.fields !== null && item.fields !== undefined) {
-      if (!Array.isArray(item.fields)) {
-        throw new CliError(
-          `Item at index ${i} ("${item.fully_qualified_name}"): "fields" must be null or an array.`,
-          ErrorCode.INVALID_INPUT,
-        );
-      }
-      for (let j = 0; j < (item.fields as unknown[]).length; j++) {
-        const field = (item.fields as unknown[])[j];
-        if (field && typeof field === 'object' &&
-            ('sensitive' in field || 'foreign_keys' in field || 'foreignKeys' in field)) {
-          throw new CliError(`Item at index ${i}: fields[${j}] cannot set discovery metadata.`, ErrorCode.INVALID_INPUT);
-        }
-        if (!field || typeof field !== 'object') {
-          throw new CliError(
-            `Item at index ${i} ("${item.fully_qualified_name}"): fields[${j}] is not an object.`,
-            ErrorCode.INVALID_INPUT,
-          );
-        }
-      }
+    const fields = pipelineFieldsInput.safeParse(item.fields);
+    if (!fields.success) {
+      throw new CliError(`Item at index ${i}: ${fieldSelectionError(fields.error)}`, ErrorCode.INVALID_INPUT);
     }
+    if (fields.data !== undefined) item.fields = fields.data;
   }
 
   return parsed as SchemaMapping[];

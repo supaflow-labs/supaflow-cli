@@ -22,6 +22,7 @@ import { confirmDestructiveAction } from '../lib/confirmation.js';
 import { CliError, ErrorCode } from '../lib/errors.js';
 import {
   createPipelineConfig,
+  validatePipelineOverrides,
   parseKeylessObjectHandling,
   validateKeylessObjectHandling,
   generateCapabilityAwareConfig,
@@ -922,6 +923,7 @@ export function registerPipelinesCommands(program: Command): void {
               string,
               unknown
             >;
+            validatePipelineOverrides(configOverrides);
             // Shallow merge: preserve unchanged fields, apply overrides on top
             updateData.configs = { ...currentConfigs, ...configOverrides };
             if (Object.hasOwn(configOverrides, 'keyless_object_handling')) {

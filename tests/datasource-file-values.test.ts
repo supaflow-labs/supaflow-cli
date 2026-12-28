@@ -189,6 +189,56 @@ it('prints the saved state when creating in text mode', async () => {
   expect(console.log).toHaveBeenCalledWith(expect.stringContaining('provisioning'));
 });
 
+describe.each(['create', 'edit'])('datasource %s validates supplied keys and types', (action) => {
+  beforeEach(() => {
+    const original = mocks.supabase.rpc.getMockImplementation();
+    mocks.supabase.rpc.mockImplementation((name: string, ...args: unknown[]) =>
+      name === 'get_connector_version'
+        ? { data: [{ properties: [
+            FILE_PROPERTY,
+            { name: 'port', type: 'NUMERIC', inputType: 'NUMBER' },
+            { name: 'ratio', type: 'FLOAT' },
+            { name: 'ssl', type: 'BOOLEAN' },
+            { name: 'host', type: 'STRING' },
+          ] }], error: null }
+        : original?.(name, ...args),
+    );
+  });
+  it.each(['ssll=true', 'ssl=redacted-test', 'port=1.2', 'ratio=4suffix', 'ratio=Infinity',
+    'host=' + encodeEnvelope(ENVELOPE)])(
+    'stops before encryption, connection test or write for invalid input (case %#)',
+    async entry => {
+      const value = RAW + '\n' + entry;
+      const result = run(action, value);
+      await expect(result).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+      await expect(result).rejects.not.toThrow('redacted-test');
+      await expect(result).rejects.not.toThrow(encodeEnvelope(ENVELOPE));
+      expect(fs.readFileSync(file, 'utf8')).toBe(datasourceFile(value));
+      expect(mocks.supabase.rpc).not.toHaveBeenCalledWith('encrypt_with_fingerprint', expect.anything());
+      expect(mocks.supabase.rpc).not.toHaveBeenCalledWith('create_datasource_test_job', expect.anything());
+      expect(mocks.query.insert).not.toHaveBeenCalled();
+      expect(mocks.query.update).not.toHaveBeenCalled();
+    },
+  );
+  it('keeps the saved envelope and coerces valid typed settings', async () => {
+    await run(action, encodeEnvelope(ENVELOPE) + '\nport=5432\nratio=1.5\nssl=FALSE');
+    const save = action === 'create' ? mocks.query.insert : mocks.query.update;
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      configs: { serviceAccountKey: ENVELOPE, port: 5432, ratio: 1.5, ssl: false },
+    }));
+  });
+  it('rejects arbitrary JSON masquerading as an enc: envelope without echoing it', async () => {
+    const encoded = 'enc:' + Buffer.from('{"data":"redacted-test"}').toString('base64');
+    const result = run(action, encoded);
+    await expect(result).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(result).rejects.not.toThrow('redacted-test');
+    expect(fs.readFileSync(file, 'utf8')).toBe(datasourceFile(encoded));
+    expect(mocks.supabase.rpc).not.toHaveBeenCalledWith('create_datasource_test_job', expect.anything());
+    expect(mocks.query.insert).not.toHaveBeenCalled();
+    expect(mocks.query.update).not.toHaveBeenCalled();
+  });
+});
+
 describe.each(['create', 'edit', 'encrypt'])('%s FILE contract', (action) => {
   it.each([true, false])('rejects pasted PEM before any credential handling (json=%s)', async (json) => {
     mocks.json = json;

@@ -82,12 +82,13 @@ describe('mergeEnvWithSchema', () => {
     expect(mergeEnvWithSchema({ authMethod: 'KEY' }, schema).errors).toHaveLength(1);
   });
 
-  it('warns on unknown env keys', () => {
+  it('fails on unknown env keys without printing their values', () => {
     const schema = [prop('host')];
-    const env = { host: 'localhost', removedProp: 'value' };
-    const { warnings } = mergeEnvWithSchema(env, schema);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('removedProp');
+    const env = { host: 'localhost', removedProp: 'redacted-test' };
+    const { errors } = mergeEnvWithSchema(env, schema);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/unknown property/i);
+    expect(errors[0]).not.toContain('redacted-test');
   });
 });
 

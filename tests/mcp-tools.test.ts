@@ -1,6 +1,7 @@
 import { registerDbtCommands } from '../src/commands/dbt.js';
 import { describe, it, expect } from 'vitest';
 import { Command } from 'commander';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import {
   INTENTIONALLY_UNEXPOSED_CLI_COMMANDS,
   MCP_ONLY_TOOL_NAMES,
@@ -35,6 +36,22 @@ import {
 
 const fixtureId = '11111111-1111-4111-8111-111111111111';
 const defByName = new Map(listToolDefinitions().map((d) => [d.name, d]));
+
+it('validates planned pipeline overrides through the advertised stdio schema', () => {
+  const schema = defByName.get('pipelines_create_from_plan')!.inputSchema;
+  const validate = new AjvJsonSchemaValidator().getValidator(schema);
+  const valid = (config_patch: unknown) => validate({
+    plan_id: 'plan', name: 'orders', confirmed: true, object_selection: { mode: 'all' }, config_patch,
+  }).valid;
+  expect(valid({ load_mode: 'MERGE', source_config: { nested: [{ enabled: true }] } })).toBe(true);
+  expect(valid({ load_mod: 'APPEND' })).toBe(false);
+  expect(valid({ load_mode: 'INVALID' })).toBe(false);
+  expect(valid({ perform_hard_deletes: 'false' })).toBe(false);
+  expect(valid({ namespace_rules: { table_name_rule: { name_template: false } } })).toBe(false);
+  expect(valid({ namespace_rules: { schema_name_rule: null } })).toBe(false);
+  expect(valid({ namespace_rules: { table_name_rule: { identifier_quote_preference: 'TYPO' } } })).toBe(false);
+  expect(valid({ namespace_rules: { table_name_rule: { identifier_quote_preference: 'QUOTE_NEVER' } } })).toBe(true);
+});
 
 describe('MCP keyless identity policy', () => {
   it('defaults to UUID and carries explicit policy through prepare, patch, create, and summary', () => {
