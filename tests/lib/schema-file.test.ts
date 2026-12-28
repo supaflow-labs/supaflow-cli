@@ -141,6 +141,40 @@ describe('readSchemaMappingFile', () => {
     expect(() => readSchemaMappingFile(filePath)).toThrow(/fields\[0\] is not an object/);
   });
 
+  it.each([
+    { fields: { name: 'id', selected: true } },
+    { fields: [[]] },
+    { fields: [{ selected: true }] },
+    { fields: [{ name: '   ', selected: true }] },
+    { fields: [{ name: 'id' }] },
+    { fields: [{ name: 'id', selected: 'false' }] },
+    { fields: [{ name: 'id', selected: true, primary_key: 'yes' }] },
+    { fields: [{ name: 'id', selected: true, cursor_field: 1 }] },
+    { fields: [{ name: 'id', selected: true, deleted: 'no' }] },
+    { fields: [{ name: 'id', selected: true, activation_target_field: [null] }] },
+    { fields: [{ name: 'id', selected: true, activation_lookup: [1] }] },
+    { fields: [{ name: 'id', selected: true }, { name: 'id', selected: false }] },
+  ])('rejects malformed field selections %j', attributes => {
+    const selection = { fully_qualified_name: 'schema.orders', selected: true, ...attributes };
+    const file = writeFile('bad-fields.json', JSON.stringify([selection]));
+    expect(() => readSchemaMappingFile(file)).toThrow(/fields/i);
+  });
+
+  it('round-trips exported flags, activation mappings and absent field lists', () => {
+    const row = { fully_qualified_name: 'schema.orders', selected: true };
+    const exported = schemaMappingFromRpcRow({
+      mapping_id: 'm1', selected_source_metadata: { ...row, fields: [
+        { name: 'id', selected: true, primary_key: true, activation_target_field: 'Id' },
+        { name: 'account', selected: true, activation_target_field: ['AccountId', 'ContactId'],
+          activation_lookup: [{ reference_to: ['Account'], relationship_name: 'Account' }, null] },
+        { name: 'notes', selected: true, primary_key: null, cursor_field: null },
+        { name: ' email ', selected: false, deleted: true },
+      ] },
+    }, { withFields: true });
+    const rows = [exported, { ...row, fields: null }, { ...row, fields: [] }, row];
+    expect(readSchemaMappingFile(writeFile('selections.json', JSON.stringify(rows)))).toEqual(rows);
+  });
+
   it('accepts valid fields array with objects', () => {
     const filePath = writeFile('valid-fields.json', JSON.stringify([
       { fully_qualified_name: 'schema.table_a', selected: true, fields: [{ name: 'col1', selected: true }] },

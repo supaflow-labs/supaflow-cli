@@ -1,4 +1,5 @@
 import { CliError, ErrorCode } from './errors.js';
+import { pipelineConfigIssue } from './pipelineConfigInput.js';
 
 export const PIPELINE_DEFAULTS: Record<string, unknown> = {
   pipeline_type: 'REPLICATION',
@@ -253,17 +254,15 @@ export function validateKeylessObjectHandling(value: unknown, capabilities: Capa
   return policy;
 }
 
+export function validatePipelineOverrides(overrides: unknown): void {
+  const issue = pipelineConfigIssue(overrides);
+  if (issue) throw new CliError(issue, ErrorCode.INVALID_INPUT);
+}
+
 export function createPipelineConfig(
   overrides: Record<string, unknown> = {},
 ): Record<string, unknown> {
-  // Validate that all override keys exist in PIPELINE_DEFAULTS
-  const validKeys = new Set(Object.keys(PIPELINE_DEFAULTS));
-  const unknownKeys = Object.keys(overrides).filter((k) => !validKeys.has(k));
-  if (unknownKeys.length > 0) {
-    throw new Error(
-      `Unknown pipeline config field(s): ${unknownKeys.join(', ')}. Valid fields: ${[...validKeys].sort().join(', ')}`,
-    );
-  }
+  validatePipelineOverrides(overrides);
 
   const config: Record<string, unknown> = {
     ...PIPELINE_DEFAULTS,

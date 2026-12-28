@@ -1,0 +1,104 @@
+import { Command } from 'commander';
+import { expect, it, vi } from 'vitest';
+import { registerMetricCommands } from '../src/commands/metrics.js';
+import { reviewedDefinition } from '../src/lib/modelValidation.js';
+import { modelTools } from '../src/lib/modelAuthoring.js';
+import { buildSupaflowArgv } from '../src/mcp/server.js';
+
+const target = { datasource: '12345678-1234-4123-8123-123456789012', model: 'sales' };
+const rpc = vi.fn().mockResolvedValue({ data: { editor: true, owner: true, actor: 'reviewer' } });
+vi.mock('../src/lib/middleware.js', () => ({
+  withAuth: (handler: (ctx: object) => Promise<void>) => () =>
+    handler({ workspaceId: 'workspace', supabase: { rpc } }),
+}));
+
+it.each(['prepare-draft', 'save-draft'])(
+  'models %s stops malformed patches before model lookup',
+  async (action) => {
+    rpc.mockClear();
+    const program = new Command().exitOverride();
+    registerMetricCommands(program);
+    const changes = [{ section: 'metrics', name: 'orders', patch: { description: 123 } }];
+    const args = [
+      'models',
+      action,
+      '--datasource',
+      target.datasource,
+      '--model',
+      target.model,
+      '--changes',
+      JSON.stringify(changes),
+    ];
+    if (action === 'save-draft') args.push('--approval', 'a'.repeat(64), '--confirm');
+    await expect(program.parseAsync(args, { from: 'user' })).rejects.toThrow('INVALID_REQUEST');
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(['model_authoring_access']);
+  },
+);
+
+it.each(['models_prepare_draft', 'models_save_draft'] as const)(
+  '%s accepts the same typed patches in CLI and stdio MCP',
+  (tool) => {
+    const args =
+      tool === 'models_save_draft'
+        ? { ...target, confirm: true, approval: 'a'.repeat(64) }
+        : target;
+    const valid = {
+      ...args,
+      changes: [
+        { section: 'metrics', name: 'count', patch: { description: null, allowed_filters: [] } },
+        {
+          section: 'datasets',
+          name: 'orders',
+          patch: { fields: [{ name: 'id', dimension: { is_time: null } }] },
+        },
+        { section: 'relationships', name: 'buyer', remove: true },
+      ],
+    };
+    expect(modelTools[tool].inputSchema.parse(valid)).toMatchObject(valid);
+    expect(buildSupaflowArgv(tool, valid)).toEqual([
+      'models',
+      tool.slice(7).replace('_', '-'),
+      '--stdin',
+      '--json',
+    ]);
+    for (const change of [
+      { section: 'datasets', patch: { fields: [{ name: 'id', precision: '20' }] } },
+      { section: 'relationships', patch: { from_columns: 'id' } },
+      { section: 'metrics', patch: { description: 100 } },
+      { section: 'metrics', patch: { description: { text: 'Count orders' } } },
+      { section: 'metrics', patch: { allowed_filtres: [] } },
+      { section: 'metrics', patch: { fields: [{ name: 'id' }] } },
+      { section: 'metrics', remove: true, patch: { description: null } },
+    ]) {
+      const invalid = { ...args, changes: [{ ...change, name: 'count' }] };
+      expect(modelTools[tool].inputSchema.safeParse(invalid).success).toBe(false);
+      expect(() => buildSupaflowArgv(tool, invalid)).toThrow(/Invalid arguments/);
+    }
+  },
+);
+
+it('keeps the imported ANSI column binding during unrelated edits', () => {
+  const source = {
+    datasource_id: target.datasource,
+    catalog: 'warehouse',
+    schema: 'sales',
+    table: 'orders',
+  };
+  const expression = {
+    sql: 'o_orderkey',
+    nonportable_dialects: [{ dialect: 'ANSI_SQL', expression: 'o_orderkey' }],
+  };
+  const fields = [{ name: 'order_id', expression }];
+  const original = {
+    format_version: 1,
+    name: target.model,
+    datasets: [{ name: 'orders', source, fields }],
+    metrics: [],
+  };
+  const edited = { ...structuredClone(original), description: 'Sales summary' };
+  expect(reviewedDefinition(edited, original, target.datasource)).toEqual(edited);
+  edited.datasets[0].fields[0].expression.nonportable_dialects = [];
+  expect(() => reviewedDefinition(edited, original, target.datasource)).toThrow(
+    'Conflicting expression dialects',
+  );
+});

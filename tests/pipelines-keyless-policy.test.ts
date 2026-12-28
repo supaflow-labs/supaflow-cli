@@ -188,17 +188,50 @@ async function run(
   await program.parseAsync(['node', 'test', ...argv]);
 }
 
+describe('pipeline config input', () => {
+  it.each(['create', 'edit'] as const)('blocks invalid %s overrides on both CLI and MCP before writing', async action => {
+    for (const patch of [
+      { load_mod: 'APPEND' }, { load_mode: 'APEND' }, { perform_hard_deletes: 'false' },
+      { upload_error_files_to_control_plane: 'true' }, { ingestion_parallelism: 1.5 },
+      { checksum_threshold_percent: '2' }, { pipeline_prefix: 0 }, { is_custom_prefix: 1 },
+      { file_format: 'CSV' }, { namespace_rules: 'unknown' }, { source_config: [] },
+    ]) {
+      for (const viaMcp of [false, true]) {
+        await expect(run(action, patch, viaMcp)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+      }
+      expect(() => applyConfigPatch(currentConfig, patch)).toThrow();
+    }
+    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalledWith('get_and_reserve_schema_prefix', expect.anything());
+  });
+});
+
 describe('pipeline object availability at save time', () => {
   const blocked = { fully_qualified_name: 'public.blocked', selected: true };
   const valid = { fully_qualified_name: 'public.events', selected: true };
   const removed = { fully_qualified_name: 'public.removed', selected: true };
 
-  async function select(objects: typeof valid[]) {
+  async function select(objects: typeof valid[], viaMcp = false) {
     fs.writeFileSync(objectsPath, JSON.stringify(objects));
     const program = new Command().exitOverride().option('--json');
     registerPipelinesCommands(program);
-    await program.parseAsync(['node', 'test', 'pipelines', 'schema', 'select', 'existing', '--from', objectsPath]);
+    const argv = viaMcp
+      ? buildSupaflowArgv('pipelines_schema_select', { identifier: 'existing', from_file: objectsPath })
+      : ['pipelines', 'schema', 'select', 'existing', '--from', objectsPath];
+    await program.parseAsync(['node', 'test', ...argv]);
   }
+
+  it.each([false, true])('rejects malformed field selections before create or save (MCP=%s)', async viaMcp => {
+    for (const fields of [{ name: 'id', selected: true }, [{ name: 'id', selected: 'false' }]]) {
+      const input = [{ ...valid, fields }];
+      await expect(select(input, viaMcp)).rejects.toThrow(/fields/i);
+      await expect(run('create', {}, viaMcp)).rejects.toThrow(/fields/i);
+    }
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_pipeline_metadata_mappings', expect.anything());
+    expect(mocks.rpc).not.toHaveBeenCalledWith('get_and_reserve_schema_prefix', expect.anything());
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
 
   it.each([false, true])('rechecks a supplied selection before reserving or creating (MCP=%s)', async viaMcp => {
     fs.writeFileSync(objectsPath, JSON.stringify([{ ...blocked, deleted: false, skipped_reason: null }]));

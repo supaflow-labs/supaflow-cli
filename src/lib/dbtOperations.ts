@@ -240,7 +240,9 @@ const selectors = {
   maxItems: 100,
   items: { type: 'string', minLength: 1, maxLength: 1000 },
 };
-const nullableHash = { type: ['string', 'null'], pattern: '^[0-9a-f]{64}$' };
+const nullableHash = {
+  anyOf: [{ type: 'string', pattern: '^[0-9a-f]{64}$' }, { type: 'null' }],
+};
 const fieldSchemas: Record<string, Record<string, unknown>> = {
   project_id: uuid,
   warehouse_datasource_id: uuid,

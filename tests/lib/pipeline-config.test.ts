@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { pipelineConfigInput } from '../../src/lib/pipelineConfigInput.js';
 import {
   createPipelineConfig,
   generateCapabilityAwareConfig,
@@ -10,6 +11,13 @@ import {
 } from '../../src/lib/pipeline-config.js';
 
 describe('createPipelineConfig', () => {
+  it('accepts every real default and distinguishes partial overrides from a full config', () => {
+    expect(Object.keys(pipelineConfigInput.shape).sort()).toEqual(Object.keys(PIPELINE_DEFAULTS).sort());
+    expect(pipelineConfigInput.parse(PIPELINE_DEFAULTS)).toEqual(PIPELINE_DEFAULTS);
+    const patch = { source_config: { settings: [{ enabled: false }] }, load_optimization_mode: null };
+    expect(pipelineConfigInput.parse(patch)).toEqual(patch);
+  });
+
   it('returns defaults when no overrides provided', () => {
     const config = createPipelineConfig();
     expect(config.pipeline_type).toBe('REPLICATION');
@@ -78,10 +86,10 @@ describe('error file storage opt-in', () => {
     }
   });
 
-  it('does not treat malformed values as opt-in', () => {
-    for (const value of [undefined, null, 'true', 1]) {
-      expect(createPipelineConfig({ upload_error_files_to_control_plane: value })
-        .upload_error_files_to_control_plane).toBe(false);
+  it('rejects malformed opt-ins before creating a pipeline', () => {
+    for (const value of [null, 'true', 1]) {
+      expect(() => createPipelineConfig({ upload_error_files_to_control_plane: value }))
+        .toThrow('upload_error_files_to_control_plane');
     }
   });
 

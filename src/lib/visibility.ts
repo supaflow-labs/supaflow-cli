@@ -1,6 +1,7 @@
 export interface ConnectorPropertyShape {
   name: string;
   type: string;
+  inputType?: string;
   required: boolean;
   sensitive: boolean;
   hidden: boolean;
@@ -77,28 +78,33 @@ export function validateProperty(
   if (property.type === 'BOOLEAN') {
     const lower = value.toLowerCase();
     if (lower !== 'true' && lower !== 'false') {
-      errors.push(`"${property.name}" must be "true" or "false" (got: "${value}")`);
+      errors.push(`"${property.name}" must be "true" or "false"`);
     }
   }
 
   // Enum membership
   if (property.enumValues && property.enumValues.length > 0) {
     if (!property.enumValues.includes(value)) {
-      errors.push(`"${property.name}" must be one of: ${property.enumValues.join(', ')} (got: "${value}")`);
+      errors.push(`"${property.name}" must be one of: ${property.enumValues.join(', ')}`);
     }
   }
 
   // Numeric range
   if (property.type === 'INTEGER' || property.type === 'NUMERIC' || property.type === 'FLOAT') {
     const num = Number(value);
-    if (isNaN(num)) {
-      errors.push(`"${property.name}" must be a number (got: "${value}")`);
+    if (!Number.isFinite(num)) {
+      errors.push(`"${property.name}" must be a finite number`);
+    } else if (
+      (property.type === 'INTEGER' || (property.type === 'NUMERIC' && property.inputType === 'NUMBER')) &&
+      !Number.isSafeInteger(num)
+    ) {
+      errors.push(`"${property.name}" must be a whole number within the supported range`);
     } else {
       if (property.minValue != null && num < property.minValue) {
-        errors.push(`"${property.name}" must be >= ${property.minValue} (got: ${num})`);
+        errors.push(`"${property.name}" must be >= ${property.minValue}`);
       }
       if (property.maxValue != null && num > property.maxValue) {
-        errors.push(`"${property.name}" must be <= ${property.maxValue} (got: ${num})`);
+        errors.push(`"${property.name}" must be <= ${property.maxValue}`);
       }
     }
   }

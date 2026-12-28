@@ -5,20 +5,61 @@ import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
-import { reviewedDefinition } from './modelValidation.js';
+import { reviewedDefinition, reviewSchema } from './modelValidation.js';
 import type { Definition } from './modelValidation.js';
 import { queryResults } from './query.api.js';
 
 const name = z.string().trim().min(1).max(255);
 const target = { datasource: z.uuid(), model: name };
 const confirm = { confirm: z.boolean().optional(), approval: z.string().length(64).optional() };
-const sections = z.enum(['datasets', 'relationships', 'metrics']);
-const edit = z.strictObject({
-  section: sections,
-  name,
-  patch: z.record(z.string(), z.unknown()).optional(),
-  remove: z.boolean().optional(),
+// Omission preserves the previous value. Only optional properties can be
+// cleared with null. Field edits merge by name, while other arrays replace.
+const identifier = z.string().min(1);
+const description = z.string().describe('Replacement description. Pass null to remove it.').nullish();
+const fieldEdit = z.union([
+  z.strictObject({ name: identifier, remove: z.literal(true) }),
+  z.strictObject({
+    name: identifier,
+    remove: z.literal(false).optional(),
+    description,
+    canonical_type: identifier.nullish(),
+    precision: z.int().nullish(),
+    scale: z.int().nullish(),
+    exclude_samples: z.boolean().describe('Exclude samples. An existing exclusion must be preserved.').nullish(),
+    dimension: z.strictObject({ is_time: z.boolean().describe('Use as a time dimension.').nullish() }).nullish(),
+  }),
+]);
+const datasetPatch = z.strictObject({
+  description,
+  source: z.strictObject({
+    datasource_id: z.uuid(), catalog: identifier, schema: z.string(), table: identifier,
+  }).optional(),
+  fields: z.array(fieldEdit).optional(),
+  primary_key: z.array(identifier).nullish(),
+  unique_keys: z.array(z.array(identifier)).nullish(),
 });
+const relationshipPatch = z.strictObject({
+  from: identifier.optional(),
+  to: identifier.optional(),
+  from_columns: z.array(identifier).optional(),
+  to_columns: z.array(identifier).optional(),
+  cardinality: z.literal('ManyToOne').optional(),
+});
+const metricPatch = z.strictObject({
+  description,
+  dataset: identifier.optional(),
+  expression: z.strictObject({ sql: z.string().min(1) }).optional(),
+  allowed_joins: z.array(identifier).nullish(),
+  allowed_dimensions: z.array(identifier).nullish(),
+  allowed_filters: z.array(identifier).nullish(),
+});
+const update = { name, remove: z.literal(false).optional() };
+const edit = z.union([
+  z.strictObject({ section: z.enum(['datasets', 'relationships', 'metrics']), name, remove: z.literal(true) }),
+  z.strictObject({ section: z.literal('datasets'), ...update, patch: datasetPatch }),
+  z.strictObject({ section: z.literal('relationships'), ...update, patch: relationshipPatch }),
+  z.strictObject({ section: z.literal('metrics'), ...update, patch: metricPatch }),
+]);
 const proposal = {
   ...target,
   changes: z.array(edit).max(200).default([]),
@@ -64,18 +105,19 @@ export const modelTools = {
   ),
   models_get: spec(
     'Read a model',
-    'Read the editing head or one revision. Use section="review" on the current head (omit revision_id) for metric_offers and review.breakdowns. Historical review is null. Other sections are datasets, relationships and metrics. For new breakdowns keep the accepted path and send only options.add_dimensions. A subset or [] marks the entire offer reviewed. [] keeps current scope. To defer any sibling, omit the whole decision.',
+    'Omit section for a summary with revision metadata and counts only. names requires a section. Use section="review" on the current head (omit revision_id). Only section="review" returns decisions. Review and metrics accept page (10 items per array). For metrics, names selects exact metric names before paging. For review, use exact dataset aliases or unique physical tables (source side for relationships). Follow next_page until null with the same filters and revision. Review arrays, decisions and metric_offers page independently. Match by path and restart if generation_id or editing_revision_id changes. Report metric_limit (tables skipped for size). Historical review is null. Other sections are datasets and relationships. For new review.breakdowns keep the accepted path and send only options.add_dimensions. A subset or [] marks the entire offer reviewed. [] keeps current scope. To defer any sibling, omit the whole decision.',
     true,
     {
       ...target,
       revision_id: z.uuid().optional(),
       section: z.enum(['datasets', 'relationships', 'metrics', 'review']).optional(),
       names: z.array(name).optional(),
+      page: z.int().positive().max(1000000).optional(),
     },
   ),
   models_prepare_draft: spec(
     'Preview draft changes',
-    'Supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields [{name}]. Authored metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Review removed_paths and metric_scope_losses. Include accepted structural values. For generated metrics use exact metric_offers paths without SQL. Use alternative.path only for an approved all-row population. Set options.confirmed only after the reviewer resolves the questions, exclude for unwanted dimensions, name and description for reviewed wording. Omit unresolved decisions. Never writes.',
+    'Supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields [{name}]. Authored metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Omitted allowed_filters inherits approved breakdowns including future additions. An explicit list limits filters and [] disables them. Preview shows only changed entries and affected dependencies. Read {field_set: i} as field_sets[i] in this preview only. Review removed_paths and metric_scope_losses. Include accepted structural values. For generated metrics use exact metric_offers paths without SQL. Use alternative.path only for an approved all-row population. Set options.confirmed only after the reviewer resolves the questions, exclude for unwanted dimensions, name and description for reviewed wording. Omit unresolved decisions. Never writes.',
     true,
     proposal,
   ),
@@ -159,7 +201,7 @@ type Version = {
     baseline?: string;
     binding_issues?: Record<string, string>;
     current_review?: Record<string, unknown>;
-    generation?: { metric_offers?: Offer[] };
+    generation?: { metric_offers?: Offer[]; declarations?: { metric_limit?: string[] } };
     decisions?: Decision[];
     parent?: string;
     review_decision?: boolean;
@@ -210,6 +252,8 @@ export function modelError(error: unknown) {
     return 'ARCHIVE_REQUIRED. Use models_archive for an unpublished named model.';
   if (message === 'REVIEW_CHANGED')
     return 'REVIEW_CHANGED. Read the current model and preview the changes again.';
+  if (message === 'AMBIGUOUS_REVIEW_TABLE')
+    return 'AMBIGUOUS_REVIEW_TABLE. That table occurs in multiple schemas. Specify its exact dataset alias in names.';
   if (
     /^(METRIC_CONFIRMATION_REQUIRED|METRIC_NAME_IN_USE|METRIC_EDIT_CONFLICT|INVALID_METRIC_SCOPE|AMBIGUOUS_METRIC_SCOPE|ACCESS_DENIED|INVALID_(REQUEST|KEY|RELATIONSHIP|FIELD|METRIC|BINDING|UNDO|REVIEW_DECISION)|MODEL_(CHANGED|ARCHIVED|OWNER_REQUIRED|REQUIRED)|DEFAULT_MODEL_REQUIRED|STALE_BINDING|VALIDATION_CHANGED|CHECKS_REQUIRED|CHECK_RUNNING|REVIEW_REQUIRED|REVISION_CONFLICT|DEPENDENCIES_REQUIRED|NO_QUERY_PROJECT|INSUFFICIENT_CREDITS|INVALID_DEFINITION|INVALID_BASELINE|DUPLICATE_RELATIONSHIP|RESERVED_MODEL_NAME|MODEL_NAME_IN_USE|DRAFT_REQUIRED)$/.test(
       message,
@@ -312,11 +356,12 @@ function patchDocument(before: Document, changes: z.infer<typeof edit>[]) {
     if (index < 0) entries.push(item);
   }
   const seen = new Set<string>();
-  for (const { section, name, patch, remove } of changes) {
+  for (const change of changes) {
+    const { section, name, remove } = change;
     const key = section + ':' + name;
-    if (seen.has(key) || !!remove === !!patch) throw new Error('INVALID_REQUEST');
+    if (seen.has(key)) throw new Error('INVALID_REQUEST');
     seen.add(key);
-    apply((next[section] ??= []), name, remove, patch ?? {}, [section, name]);
+    apply((next[section] ??= []), name, remove, change.remove ? {} : change.patch, [section, name]);
   }
   return { after: next, removed_paths };
 }
@@ -490,6 +535,136 @@ function batches(plan: Plan, all: boolean) {
   }
   return tasks;
 }
+// Paths identify physical tables, even when the displayed dataset has an
+// alias. Like Catalog, group relationships by the referencing table.
+function reviewTableFilter(names: string[], version: Version, generation?: Version) {
+  const sources = [generation?.definition, version.definition].flatMap(doc => doc?.datasets ?? []);
+  const aliases = new Map(sources.map(dataset =>
+    [dataset.name, dataset.source as Definition['datasets'][number]['source']]));
+  const physical = (schema: string, table: string) => JSON.stringify([schema, table]);
+  // Prefer exact aliases. A removed table may survive only in review paths.
+  const selected = new Set<string>();
+  const bare = new Set(names.filter(name => !aliases.has(name)));
+  const schemas = new Map<string, string>();
+  function match(schema: string, table: string) {
+    if (!bare.has(table)) return selected.has(physical(schema, table));
+    if (schemas.has(table) && schemas.get(table) !== schema) throw new Error('AMBIGUOUS_REVIEW_TABLE');
+    schemas.set(table, schema);
+    return true;
+  }
+  aliases.forEach((source, alias) => {
+    const schema = reviewSchema(source);
+    if (names.includes(alias)) selected.add(physical(schema, source.table));
+    if (bare.has(source.table)) match(schema, source.table);
+  });
+  return (item: Pick<Decision, 'path'> | Decision['path']) => {
+    const path = Array.isArray(item) ? item : item.path;
+    const property = (path[0] === 'metric' && path.length === 4) ||
+      (path.length > 2 && ['primary_key', 'description', 'relationship'].includes(String(path[0])));
+    const schema = path[property ? 1 : 0], table = path[property ? 2 : 1];
+    return typeof table === 'string' && typeof schema === 'string' && match(schema, table);
+  };
+}
+
+function modelPage(page: number) {
+  const size = 10;
+  const end = page * size;
+  let more = false;
+  return {
+    slice<T>(items: T[]) {
+      if (items.length > end) more = true;
+      return items.slice(end - size, end);
+    },
+    info: () => ({ page, next_page: more ? page + 1 : null }),
+  };
+}
+
+function reviewPage(
+  review: Record<string, unknown> | null, generation: Version | undefined,
+  version: Version, page: number, names?: string[],
+) {
+  const evidence = review ? generation?.provenance?.generation : undefined;
+  const skipped = evidence?.declarations?.metric_limit;
+  const matches = names && reviewTableFilter(names, version, review ? generation : undefined);
+  const { slice, info } = modelPage(page);
+  const entries = Object.entries(review ?? {}).map(([key, value]) => [
+    key, Array.isArray(value) ? slice(matches ? value.filter(matches) : value) : value,
+  ]);
+  const offers = matches ? evidence?.metric_offers?.filter(matches) : evidence?.metric_offers;
+  const saved = version.provenance?.decisions ?? [];
+  const decisions = matches ? saved.filter(matches) : saved;
+  return {
+    review: review ? Object.fromEntries(entries) : null,
+    decisions: slice(decisions),
+    decisions_total: decisions.length,
+    ...(skipped?.length && { metric_limit: skipped }),
+    ...(offers && { metric_offers: slice(offers), metric_offers_total: offers.length }),
+    ...info(),
+  };
+}
+
+// Compare the fully resolved result, including indirect permission changes.
+// The compact projection is for display only. Never use it as the save payload.
+function changedEntries<T>(before: T[], after: T[], key: (row: T) => string) {
+  const previous = new Map(before.map(row => [key(row), row]));
+  const unchanged = new Set<string>();
+  const changed = after.filter(row => {
+    const id = key(row);
+    const old = previous.get(id);
+    if (old !== row && canonical(old) !== canonical(row)) return true;
+    unchanged.add(id);
+    return false;
+  });
+  return { before: before.filter(row => !unchanged.has(key(row))), after: changed };
+}
+
+function draftChanges(
+  before: Document, after: Document, prior: Decision[], resolved: Decision[],
+  losses: ReturnType<typeof metricScopeLosses>,
+) {
+  const byName = (item: Item) => item.name;
+  const datasets = changedEntries(before.datasets, after.datasets, byName);
+  const links = changedEntries(before.relationships ?? [], after.relationships ?? [], byName);
+  const metrics = changedEntries(before.metrics, after.metrics, byName);
+  const decisions = changedEntries(prior, resolved, d => canonical(d.path));
+  const changedTables = new Set([...datasets.before, ...datasets.after].map(byName));
+  const changedLinks = new Set([...links.before, ...links.after].map(byName));
+  for (const link of after.relationships ?? []) {
+    if (typeof link.to === 'string' && changedTables.has(link.to)) changedLinks.add(link.name);
+  }
+  const changedMetrics = new Set(metrics.after.map(byName));
+  const dependencies = after.metrics
+    .filter(m => changedMetrics.has(m.name) || (m.dataset && changedTables.has(m.dataset)) ||
+      m.allowed_joins?.some(join => changedLinks.has(join)))
+    .map(m => ({ metric: m.name, dataset: m.dataset, joins: m.allowed_joins ?? [] }));
+
+  // A batch can repeat the same hundred columns on every metric and decision.
+  // Intern wide lists in this response only. Preserve ordering, missing keys
+  // and explicit empty filters. The resolved objects also feed approval.
+  const fieldSets: string[][] = [];
+  const indices = new Map<string, number>();
+  function compact(row: object) {
+    const result: Record<string, unknown> = { ...row };
+    for (const key of [...permissions, 'reviewed_dimensions', 'excluded', 'joins', 'dimensions', 'filters']) {
+      const fields = result[key];
+      if (!Array.isArray(fields) || fields.length <= 10) continue;
+      const signature = JSON.stringify(fields);
+      if (!indices.has(signature)) indices.set(signature, fieldSets.push(fields) - 1);
+      result[key] = { field_set: indices.get(signature) };
+    }
+    return result;
+  }
+  return {
+    before: { name: before.name, datasets: datasets.before, relationships: links.before, metrics: metrics.before.map(compact) },
+    after: { name: after.name, datasets: datasets.after, relationships: links.after, metrics: metrics.after.map(compact) },
+    decisions_before: decisions.before.map(compact),
+    decisions_after: decisions.after.map(compact),
+    metric_scope_losses: losses.map(compact),
+    dependencies: dependencies.map(compact),
+    ...(fieldSets.length && { field_sets: fieldSets }),
+  };
+}
+
 export async function runModelTool(
   client: DynamicSupabaseClient,
   workspace: string,
@@ -583,35 +758,51 @@ export async function runModelTool(
   };
   if (tool === 'models_get') {
     if (!header) throw new Error('MODEL_REQUIRED');
-    const { revision_id, section, names } = modelTools.models_get.inputSchema.parse(a);
+    const { revision_id, section, names, page } = modelTools.models_get.inputSchema.parse(a);
+    if (names !== undefined && !section) throw new Error('INVALID_REQUEST');
+    if (page !== undefined && section !== 'review' && section !== 'metrics') throw new Error('INVALID_REQUEST');
     const version = revision_id ? (await read(revision_id))[0] : (current ?? generation);
     if (!version?.definition) throw new Error('REVISION_CONFLICT');
     const editing = version.revision_id === headId;
     const selectedReview =
       editing || (!headId && version.revision_id === generation?.revision_id) ? review : null;
-    const selected =
-      section === 'review'
-        ? { review: selectedReview, ...(selectedReview && { metric_offers: generation?.provenance?.generation?.metric_offers }) }
-        : section
-          ? {
-              [section]: (version.definition[section] ?? []).filter(
-                (x) => !names || names.includes(x.name),
-              ),
-            }
-          : { definition: version.definition, review: selectedReview };
-    return {
-      ...context,
-      ...selected,
+    const { binding_issues, catalog_ids, ...identity } = context;
+    const issues = editing ? binding_issues : version.provenance?.binding_issues;
+    const metadata = {
+      ...identity,
       can_undo: editing && !!header.can_undo,
       baseline_id: version.provenance?.baseline ?? null,
-      ...(!editing && {
-        binding_issues: version.provenance?.binding_issues,
-        catalog_ids: undefined,
-      }),
       revision_id: version.revision_id,
       status: version.status,
-      decisions: version.provenance?.decisions ?? [],
     };
+    if (!section) {
+      // Keep even wide models bounded. Binding maps and review paths belong to detail reads.
+      return {
+        ...metadata,
+        version: version.version,
+        format_version: version.definition.format_version,
+        datasets_total: version.definition.datasets.length,
+        relationships_total: version.definition.relationships?.length ?? 0,
+        metrics_total: version.definition.metrics?.length ?? 0,
+        binding_issues_total: Object.keys(issues ?? {}).length,
+        ...(selectedReview && {
+          metric_limit_total: generation?.provenance?.generation?.declarations?.metric_limit?.length ?? 0,
+        }),
+      };
+    }
+    let selected: Record<string, unknown>;
+    if (section === 'review') {
+      selected = reviewPage(selectedReview, generation, version, page ?? 1, names);
+    } else if (section === 'metrics') {
+      const metrics = (version.definition.metrics ?? []).filter(m => !names || names.includes(m.name));
+      const pager = modelPage(page ?? 1);
+      selected = { metrics: pager.slice(metrics), metrics_total: metrics.length, ...pager.info() };
+    } else {
+      selected = {
+        [section]: (version.definition[section] ?? []).filter(x => !names || names.includes(x.name)),
+      };
+    }
+    return { ...metadata, binding_issues: issues, ...(editing && { catalog_ids }), ...selected };
   }
   if ('changes' in a) {
     if (!a.changes.length && !a.decisions.length) throw new Error('INVALID_REQUEST');
@@ -666,20 +857,9 @@ export async function runModelTool(
       const metric_scope_losses = metricScopeLosses(before, metrics, removed_paths);
       return {
         removed_paths,
-        metric_scope_losses,
-        decisions_before,
-        decisions_after,
         ...context,
-        before,
-        after,
-        decisions: a.decisions,
-        review,
+        ...draftChanges(before, after, decisions_before, decisions_after, metric_scope_losses),
         approval,
-        dependencies: after.metrics.map((m) => ({
-          metric: m.name,
-          dataset: m.dataset,
-          joins: m.allowed_joins ?? [],
-        })),
       };
     }
     const revision_id = await rpc<string>(client, 'commit_model_draft', payload);

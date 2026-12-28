@@ -47,7 +47,8 @@ import crypto from 'node:crypto';
 import { VERSION } from '../version.js';
 import { enrollmentQuestion } from '../commands/agents.js';
 import { isSchemaObjectUnavailable } from '../lib/schema-availability.js';
-import { parseKeylessObjectHandling } from '../lib/pipeline-config.js';
+import { parseKeylessObjectHandling, validatePipelineOverrides } from '../lib/pipeline-config.js';
+import { pipelineConfigInput } from '../lib/pipelineConfigInput.js';
 import { CONTRACT_SUITES } from '../lib/connector-toolchain.js';
 import { CONNECTOR_AUTHORING_ENABLED } from '../lib/connector-authoring-feature.js';
 
@@ -309,12 +310,10 @@ export function validatePlanWorkspace(plan: Json, currentWorkspace: Json) {
 }
 
 export function applyConfigPatch(baseConfig: Json, patch: Json = {}) {
-  const next = { ...(baseConfig || {}) };
-  for (const [key, value] of Object.entries(patch || {})) {
-    next[key] = value;
-  }
+  validatePipelineOverrides(patch);
+  const next = { ...baseConfig, ...patch };
   if (
-    Object.prototype.hasOwnProperty.call(patch || {}, 'pipeline_prefix') &&
+    Object.hasOwn(patch, 'pipeline_prefix') &&
     patch.pipeline_prefix !== baseConfig?.pipeline_prefix
   ) {
     next.is_custom_prefix = true;
@@ -1426,45 +1425,22 @@ export const TOOLS: ToolSpec[] = [
       'Guided Desktop-safe pipeline creation step 2. Creates a pipeline from a prepared plan after explicit user confirmation; MCP writes required host files internally and verifies selected objects.',
     write: true,
     timeoutMs: 180000,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        plan_id: { type: 'string', description: 'plan_id returned by pipelines_prepare_create.' },
-        name: { type: 'string', description: 'Pipeline name confirmed by the user.' },
-        confirm_schema_reuse: {
-          type: 'boolean',
-          description:
-            'Set true only after the user explicitly approves sharing the named destination schema with the other connector type.',
-        },
-        description: { type: 'string', description: 'Optional pipeline description.' },
-        confirmed: {
-          type: 'boolean',
-          enum: [true],
-          description:
-            'Must be true only after the user explicitly confirms the final config and object scope.',
-        },
-        config_patch: {
-          type: 'object',
-          description: 'Shallow config overrides relative to the prepared config.',
-          additionalProperties: true,
-        },
-        object_selection: {
-          type: 'object',
-          properties: {
-            mode: { type: 'string', enum: ['all', 'subset'] },
-            include: {
-              type: 'array',
-              items: { type: 'string' },
-              description: 'Fully-qualified object names to include when mode is subset.',
-            },
-          },
-          required: ['mode'],
-          additionalProperties: false,
-        },
-      },
-      required: ['plan_id', 'name', 'confirmed', 'object_selection'],
-      additionalProperties: false,
-    },
+    inputSchema: z.toJSONSchema(z.strictObject({
+      plan_id: z.string().describe('plan_id returned by pipelines_prepare_create.'),
+      name: z.string().describe('Pipeline name confirmed by the user.'),
+      confirm_schema_reuse: z.boolean().optional().describe(
+        'Set true only after the user explicitly approves sharing the named destination schema with the other connector type.',
+      ),
+      description: z.string().optional().describe('Optional pipeline description.'),
+      confirmed: z.literal(true).describe(
+        'Must be true only after the user explicitly confirms the final config and object scope.',
+      ),
+      config_patch: pipelineConfigInput.optional().describe('Shallow config overrides relative to the prepared config.'),
+      object_selection: z.strictObject({
+        mode: z.enum(['all', 'subset']),
+        include: z.array(z.string()).optional().describe('Fully-qualified object names to include when mode is subset.'),
+      }),
+    }), { target: 'draft-7', io: 'input' }) as ToolSpec['inputSchema'],
     outputSchema: pipelineCreateFromPlanOutputSchema,
     handler: createPipelineFromPlan,
   },
@@ -2140,7 +2116,7 @@ async function createPipelineFromPlan(args: ToolArgs) {
   });
   const baseConfig =
     plan.config || parseJson(fs.readFileSync(paths.configFile, 'utf8'), 'pipeline config');
-  const finalConfig = applyConfigPatch(baseConfig, args.config_patch || {});
+  const finalConfig = applyConfigPatch(baseConfig, args.config_patch);
   fs.writeFileSync(paths.configFile, JSON.stringify(finalConfig, null, 2) + '\n', 'utf8');
 
   const objects = parseJson(fs.readFileSync(paths.objectsFile, 'utf8'), 'pipeline objects');
