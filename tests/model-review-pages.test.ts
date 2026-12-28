@@ -66,11 +66,12 @@ vi.mock('../src/lib/middleware.js', () => ({
     handler({ workspaceId: 'workspace', supabase: { rpc } }),
 }));
 
-async function read(page: number, names?: string[], section = 'review') {
+async function read(page?: number, names?: string[], section = page === undefined ? undefined : 'review') {
   const program = new Command().exitOverride().option('--json');
   registerMetricCommands(program);
   const args = ['models', 'get', '--model', 'sales', '--datasource', datasource, '--json'];
-  args.push('--section', section, '--page', String(page));
+  if (section) args.push('--section', section);
+  if (page !== undefined) args.push('--page', String(page));
   if (names) args.push('--names', JSON.stringify(names));
   const output = vi.spyOn(console, 'log').mockImplementation(() => {});
   try {
@@ -81,6 +82,19 @@ async function read(page: number, names?: string[], section = 'review') {
     output.mockRestore();
   }
 }
+
+it('defaults to a compact revision summary and requires an explicit section for names', async () => {
+  const summary = await read();
+  expect(summary).toMatchObject({
+    revision_id: 'draft', generation_id: 'gen', datasets_total: 4, relationships_total: 0,
+    metrics_total: 844, metric_limit_total: 1,
+  });
+  for (const key of ['definition', 'review', 'decisions', 'metrics', 'metric_offers', 'catalog_ids'])
+    expect(summary).not.toHaveProperty(key);
+  expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(2048);
+  await expect(read(undefined, ['case'])).rejects.toThrow('INVALID_REQUEST');
+  await expect(read(undefined, [])).rejects.toThrow('INVALID_REQUEST');
+});
 
 it('returns all 844 offers and saved decisions exactly once across CLI pages', async () => {
   expect(offers).toHaveLength(844);
@@ -119,4 +133,22 @@ it('never broadens a missing table to every table or accepts a page on other sec
   expect(result.review.accepted).toEqual([]);
   expect(result.next_page).toBeNull();
   await expect(read(2, ['case'], 'datasets')).rejects.toThrow('INVALID_REQUEST');
+});
+
+it('filters metrics before paging and omits decision history from ordinary reads', async () => {
+  const metrics = definition.metrics;
+  const single = await read(1, [metrics[843].name], 'metrics');
+  expect(single).toMatchObject({ metrics: [metrics[843]], metrics_total: 1, page: 1, next_page: null });
+  expect(single).not.toHaveProperty('decisions');
+  expect(Buffer.byteLength(JSON.stringify(single))).toBeLessThan(2048);
+  const names = metrics.slice(-11).map(m => m.name);
+  expect(await read(1, names, 'metrics')).toMatchObject({
+    metrics: metrics.slice(-11, -1), metrics_total: 11, next_page: 2,
+  });
+  expect(await read(2, names, 'metrics')).toMatchObject({
+    metrics: metrics.slice(-1), metrics_total: 11, next_page: null,
+  });
+  expect(await read(85, undefined, 'metrics')).toMatchObject({
+    metrics: metrics.slice(-4), metrics_total: 844, next_page: null,
+  });
 });

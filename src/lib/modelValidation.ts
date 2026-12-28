@@ -1,5 +1,6 @@
 // Generated from supaflow-app. Run node scripts/sync-metrics.mjs to refresh.
-export type Field = { name: string; canonical_type?: string; description?: string; exclude_samples?: boolean; precision?: number; scale?: number; dimension?: { is_time?: boolean } };
+export type Field = { name: string; expression?: ModelExpression; canonical_type?: string; description?: string; exclude_samples?: boolean; precision?: number; scale?: number; dimension?: { is_time?: boolean } };
+export type ModelExpression = { sql: string; nonportable_dialects?: { dialect: string; expression: string }[] };
 export type Dataset = {
   name: string;
   source: { schema: string; table: string; catalog: string; datasource_id: string };
@@ -13,7 +14,7 @@ export type Definition = {
   description?: string;
   format_version: number;
   datasets: Dataset[];
-  metrics: { name: string; description?: string; dataset?: string; allowed_joins?: string[]; allowed_filters?: string[]; allowed_dimensions?: string[]; expression?: { sql: string } }[];
+  metrics: { name: string; description?: string; dataset?: string; allowed_joins?: string[]; allowed_filters?: string[]; allowed_dimensions?: string[]; expression?: ModelExpression }[];
   relationships?: { name?: string; from: string; to: string; from_columns: string[]; to_columns: string[]; cardinality: string }[];
 };
 
@@ -120,12 +121,24 @@ export function validateDefinition(model: Definition, datasource: string) {
   }
 }
 
-export function reviewedDefinition(doc: Definition, original: Definition, datasource: string): Definition {
+export function reviewedDefinition(doc: Definition, original: Definition, datasource: string,
+  mode?: 'ossie-preview'): Definition {
   if (doc?.name !== original.name || doc.format_version !== 1) throw new Error('Keep the model name and format version unchanged.');
   const allowed = (obj: object, keys: string[], previous?: object) => {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('Expected a mapping.');
     for (const name of Object.keys(obj)) {
       if (!keys.includes(name) && !(previous && Object.hasOwn(previous, name))) throw new Error('Unknown property “' + name + '”.');
+    }
+  };
+  // Only the server-side interchange preview may introduce column bindings.
+  const expressionKeys = mode === 'ossie-preview' ? ['sql', 'nonportable_dialects'] : ['sql'];
+  const validateExpression = (expr: NonNullable<Dataset['fields'][number]['expression']>) => {
+    allowed(expr, expressionKeys);
+    const dialects = expr.nonportable_dialects;
+    if (dialects !== undefined) {
+      if (!Array.isArray(dialects) || dialects.length !== 1 || dialects[0]?.dialect !== 'ANSI_SQL' ||
+          dialects[0].expression !== expr.sql) throw new Error('Conflicting expression dialects.');
+      allowed(dialects[0], ['dialect', 'expression']);
     }
   };
   allowed(doc, ['name', 'format_version', 'datasets', 'relationships', 'metrics', 'description'], original);
@@ -139,7 +152,11 @@ export function reviewedDefinition(doc: Definition, original: Definition, dataso
     const fields = new Map(before?.fields.map(f => [f.name, f]));
     for (const f of d.fields) {
       const prev = fields.get(f.name);
-      allowed(f, ['name', 'description', 'canonical_type', 'precision', 'scale', 'dimension', 'exclude_samples'], prev);
+      allowed(f, ['name', 'description', 'canonical_type', 'precision', 'scale', 'dimension', 'exclude_samples',
+        ...(mode === 'ossie-preview' ? ['expression'] : [])], prev);
+      if (f.expression !== undefined) validateExpression(f.expression);
+      if (mode !== 'ossie-preview' && JSON.stringify(prev?.expression) !== JSON.stringify(f.expression))
+        throw new Error('Keep the field binding unchanged on ' + f.name + '.');
       if (prev?.exclude_samples && !f.exclude_samples) throw new Error('Keep sample exclusion on ' + f.name + '.');
       if (f.exclude_samples !== undefined && typeof f.exclude_samples !== 'boolean') throw new Error('Sample exclusion must be true or false.');
       if (f.dimension !== undefined) {
@@ -152,7 +169,8 @@ export function reviewedDefinition(doc: Definition, original: Definition, dataso
   for (const m of model.metrics) {
     const before = original.metrics.find(v => v.name === m.name);
     allowed(m, ['name', 'dataset', 'description', 'expression', 'allowed_joins', 'allowed_dimensions', 'allowed_filters'], before);
-    allowed(m.expression!, ['sql'], before?.expression);
+    if (mode === 'ossie-preview') validateExpression(m.expression!);
+    else allowed(m.expression!, ['sql'], before?.expression);
   }
   return model;
 }

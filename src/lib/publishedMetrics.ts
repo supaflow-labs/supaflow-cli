@@ -1,6 +1,7 @@
 // Generated from supaflow-app. Run node scripts/sync-metrics.mjs to refresh.
 import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';
-export type Field = { name: string; canonical_type?: string; description?: string; exclude_samples?: boolean; precision?: number; scale?: number; dimension?: { is_time?: boolean } };
+export type Field = { name: string; expression?: ModelExpression; canonical_type?: string; description?: string; exclude_samples?: boolean; precision?: number; scale?: number; dimension?: { is_time?: boolean } };
+export type ModelExpression = { sql: string; nonportable_dialects?: { dialect: string; expression: string }[] };
 export type Dataset = {
   name: string;
   source: { schema: string; table: string; catalog: string; datasource_id: string };
@@ -14,7 +15,7 @@ export type Definition = {
   description?: string;
   format_version: number;
   datasets: Dataset[];
-  metrics: { name: string; description?: string; dataset?: string; allowed_joins?: string[]; allowed_filters?: string[]; allowed_dimensions?: string[]; expression?: { sql: string } }[];
+  metrics: { name: string; description?: string; dataset?: string; allowed_joins?: string[]; allowed_filters?: string[]; allowed_dimensions?: string[]; expression?: ModelExpression }[];
   relationships?: { name?: string; from: string; to: string; from_columns: string[]; to_columns: string[]; cardinality: string }[];
 };
 // Shared by Analytics, hosted MCP and the CLI mirror. Keep projections explicit:

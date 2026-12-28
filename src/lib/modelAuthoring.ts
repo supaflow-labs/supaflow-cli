@@ -105,7 +105,7 @@ export const modelTools = {
   ),
   models_get: spec(
     'Read a model',
-    'Use section="review" on the current head (omit revision_id). Only review accepts page. Filter names by exact dataset alias or physical table (source side for relationships). Follow next_page until null. Review arrays, decisions and metric_offers page independently. Match by path and restart if generation_id or editing_revision_id changes. Report metric_limit (tables skipped for size). Historical review is null. Other sections are datasets, relationships and metrics. For new review.breakdowns keep the accepted path and send only options.add_dimensions. A subset or [] marks the entire offer reviewed. [] keeps current scope. To defer any sibling, omit the whole decision.',
+    'Omit section for a summary with revision metadata and counts only. names requires a section. Use section="review" on the current head (omit revision_id). Only section="review" returns decisions. Review and metrics accept page (10 items per array). For metrics, names selects exact metric names before paging. For review, use exact dataset aliases or unique physical tables (source side for relationships). Follow next_page until null with the same filters and revision. Review arrays, decisions and metric_offers page independently. Match by path and restart if generation_id or editing_revision_id changes. Report metric_limit (tables skipped for size). Historical review is null. Other sections are datasets and relationships. For new review.breakdowns keep the accepted path and send only options.add_dimensions. A subset or [] marks the entire offer reviewed. [] keeps current scope. To defer any sibling, omit the whole decision.',
     true,
     {
       ...target,
@@ -117,7 +117,7 @@ export const modelTools = {
   ),
   models_prepare_draft: spec(
     'Preview draft changes',
-    'Supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields [{name}]. Authored metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Preview shows only changed entries and affected dependencies. Read {field_set: i} as field_sets[i] in this preview only. Review removed_paths and metric_scope_losses. Include accepted structural values. For generated metrics use exact metric_offers paths without SQL. Use alternative.path only for an approved all-row population. Set options.confirmed only after the reviewer resolves the questions, exclude for unwanted dimensions, name and description for reviewed wording. Omit unresolved decisions. Never writes.',
+    'Supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields [{name}]. Authored metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Omitted allowed_filters inherits approved breakdowns including future additions. An explicit list limits filters and [] disables them. Preview shows only changed entries and affected dependencies. Read {field_set: i} as field_sets[i] in this preview only. Review removed_paths and metric_scope_losses. Include accepted structural values. For generated metrics use exact metric_offers paths without SQL. Use alternative.path only for an approved all-row population. Set options.confirmed only after the reviewer resolves the questions, exclude for unwanted dimensions, name and description for reviewed wording. Omit unresolved decisions. Never writes.',
     true,
     proposal,
   ),
@@ -566,6 +566,19 @@ function reviewTableFilter(names: string[], version: Version, generation?: Versi
   };
 }
 
+function modelPage(page: number) {
+  const size = 10;
+  const end = page * size;
+  let more = false;
+  return {
+    slice<T>(items: T[]) {
+      if (items.length > end) more = true;
+      return items.slice(end - size, end);
+    },
+    info: () => ({ page, next_page: more ? page + 1 : null }),
+  };
+}
+
 function reviewPage(
   review: Record<string, unknown> | null, generation: Version | undefined,
   version: Version, page: number, names?: string[],
@@ -573,13 +586,7 @@ function reviewPage(
   const evidence = review ? generation?.provenance?.generation : undefined;
   const skipped = evidence?.declarations?.metric_limit;
   const matches = names && reviewTableFilter(names, version, review ? generation : undefined);
-  const size = 10;
-  const end = page * size;
-  let more = false;
-  function slice(items: unknown[]) {
-    if (items.length > end) more = true;
-    return items.slice(end - size, end);
-  }
+  const { slice, info } = modelPage(page);
   const entries = Object.entries(review ?? {}).map(([key, value]) => [
     key, Array.isArray(value) ? slice(matches ? value.filter(matches) : value) : value,
   ]);
@@ -592,8 +599,7 @@ function reviewPage(
     decisions_total: decisions.length,
     ...(skipped?.length && { metric_limit: skipped }),
     ...(offers && { metric_offers: slice(offers), metric_offers_total: offers.length }),
-    page,
-    next_page: more ? page + 1 : null,
+    ...info(),
   };
 }
 
@@ -753,35 +759,50 @@ export async function runModelTool(
   if (tool === 'models_get') {
     if (!header) throw new Error('MODEL_REQUIRED');
     const { revision_id, section, names, page } = modelTools.models_get.inputSchema.parse(a);
-    if (page !== undefined && section !== 'review') throw new Error('INVALID_REQUEST');
+    if (names !== undefined && !section) throw new Error('INVALID_REQUEST');
+    if (page !== undefined && section !== 'review' && section !== 'metrics') throw new Error('INVALID_REQUEST');
     const version = revision_id ? (await read(revision_id))[0] : (current ?? generation);
     if (!version?.definition) throw new Error('REVISION_CONFLICT');
     const editing = version.revision_id === headId;
     const selectedReview =
       editing || (!headId && version.revision_id === generation?.revision_id) ? review : null;
-    const selected =
-      section === 'review'
-        ? reviewPage(selectedReview, generation, version, page ?? 1, names)
-        : section
-          ? {
-              [section]: (version.definition[section] ?? []).filter(
-                (x) => !names || names.includes(x.name),
-              ),
-            }
-          : { definition: version.definition, review: selectedReview };
-    return {
-      ...context,
-      ...selected,
+    const { binding_issues, catalog_ids, ...identity } = context;
+    const issues = editing ? binding_issues : version.provenance?.binding_issues;
+    const metadata = {
+      ...identity,
       can_undo: editing && !!header.can_undo,
       baseline_id: version.provenance?.baseline ?? null,
-      ...(!editing && {
-        binding_issues: version.provenance?.binding_issues,
-        catalog_ids: undefined,
-      }),
       revision_id: version.revision_id,
       status: version.status,
-      ...(section !== 'review' && { decisions: version.provenance?.decisions ?? [] }),
     };
+    if (!section) {
+      // Keep even wide models bounded. Binding maps and review paths belong to detail reads.
+      return {
+        ...metadata,
+        version: version.version,
+        format_version: version.definition.format_version,
+        datasets_total: version.definition.datasets.length,
+        relationships_total: version.definition.relationships?.length ?? 0,
+        metrics_total: version.definition.metrics?.length ?? 0,
+        binding_issues_total: Object.keys(issues ?? {}).length,
+        ...(selectedReview && {
+          metric_limit_total: generation?.provenance?.generation?.declarations?.metric_limit?.length ?? 0,
+        }),
+      };
+    }
+    let selected: Record<string, unknown>;
+    if (section === 'review') {
+      selected = reviewPage(selectedReview, generation, version, page ?? 1, names);
+    } else if (section === 'metrics') {
+      const metrics = (version.definition.metrics ?? []).filter(m => !names || names.includes(m.name));
+      const pager = modelPage(page ?? 1);
+      selected = { metrics: pager.slice(metrics), metrics_total: metrics.length, ...pager.info() };
+    } else {
+      selected = {
+        [section]: (version.definition[section] ?? []).filter(x => !names || names.includes(x.name)),
+      };
+    }
+    return { ...metadata, binding_issues: issues, ...(editing && { catalog_ids }), ...selected };
   }
   if ('changes' in a) {
     if (!a.changes.length && !a.decisions.length) throw new Error('INVALID_REQUEST');

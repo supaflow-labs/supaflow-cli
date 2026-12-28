@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { runModelTool } from '../src/lib/modelAuthoring';
 import { runMetricTool } from '../src/lib/publishedMetrics';
 import { buildSupaflowArgv } from '../src/mcp/server';
 
@@ -43,4 +44,39 @@ describe('metric command parity', () => {
 
 it.runIf(existsSync('../supaflow-app/src/lib/api/publishedMetrics.ts'))('keeps the bundled reader and tool contract current', () => {
   execFileSync(process.execPath, ['scripts/sync-metrics.mjs', '--check']);
+});
+
+it('pages review paths and offers without hiding skipped tables or leaking them into history', async () => {
+  const model = 'sales';
+  const offers = Array.from({ length: 23 }, (_, i) => ({
+    path: ['metric', 'sales', 'orders', String(i)], metric: { name: 'count_' + i },
+  }));
+  const generated = {
+    status: 'generated', revision_id: 'gen', definition: {},
+    provenance: {
+      generation: { metric_offers: offers, declarations: { metric_limit: ['aaa_large'] } },
+      current_review: { suggest: offers.map(o => o.path) },
+    },
+  };
+  const old = '33333333-3333-4333-8333-333333333333';
+  const rpc = vi.fn(async (method: string, args: { p_revision_id?: string }) => {
+    if (method === 'model_authoring_access') return { data: { editor: true, owner: true, actor: 'editor' } };
+    if (method === 'editable_models') return { data: { models: [{ model, draft_id: 'head', generation_id: 'gen' }] } };
+    if (method === 'get_semantic_model_revisions') return { data: args.p_revision_id
+      ? [{ revision_id: old, definition: {} }]
+      : [{ revision_id: 'head', definition: {} }, generated] };
+    throw new Error(method);
+  });
+  const client = { rpc } as unknown as SupabaseClient;
+  const read = (extra: Record<string, unknown>) =>
+    runModelTool(client, 'w', 'models_get', { datasource: id, model, section: 'review', ...extra });
+  const pages = await Promise.all([read({}), read({page: 2}), read({page: 3})]);
+  expect(pages.map(p => p.next_page)).toEqual([2, 3, null]);
+  expect(pages.flatMap(p => p.metric_offers)).toEqual(offers);
+  expect(pages.flatMap(p => (p.review as {suggest: string[][]}).suggest)).toEqual(offers.map(o => o.path));
+  for (const page of pages) expect(page).toMatchObject({ metric_limit: ['aaa_large'], metric_offers_total: 23 });
+  const history = await read({ revision_id: old });
+  expect(history.review).toBeNull();
+  expect(history).not.toHaveProperty('metric_limit');
+  expect(history).not.toHaveProperty('metric_offers');
 });
