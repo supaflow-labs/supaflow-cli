@@ -173,8 +173,8 @@ export function reviewedDefinition(doc: Definition, original: Definition, dataso
   for (const m of model.metrics) {
     const before = original.metrics.find(v => v.name === m.name);
     allowed(m, ['name', 'dataset', 'description', 'expression', 'allowed_joins', 'allowed_dimensions', 'allowed_filters'], before);
-    if (mode === 'ossie-preview') validateExpression(m.expression!);
-    else allowed(m.expression!, ['sql'], before?.expression);
+    if (mode !== 'ossie-preview') allowed(m.expression!, ['sql'], before?.expression);
+    if (mode === 'ossie-preview' || m.expression?.nonportable_dialects !== undefined) validateExpression(m.expression!);
   }
   return model;
 }

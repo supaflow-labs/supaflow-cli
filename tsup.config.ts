@@ -10,6 +10,9 @@ export default defineConfig({
   sourcemap: true,
   shims: true,
   onSuccess: async () => {
+    if (existsSync('src/ossie')) {
+      for (const file of ['LICENSE', 'NOTICE']) cpSync('src/ossie/' + file, 'dist/ossie/' + file);
+    }
     if (existsSync('assets/connectors'))
       cpSync('assets/connectors', 'dist/connectors', { recursive: true });
   },

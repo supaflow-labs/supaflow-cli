@@ -105,12 +105,12 @@ export const modelTools = {
   ),
   models_get: spec(
     'Read a model',
-    'Omit section for a summary with revision metadata and counts only. names requires a section. Use section="review" on the current head (omit revision_id). Only section="review" returns decisions. Review and metrics accept page (10 items per array). For metrics, names selects exact metric names before paging. For review, use exact dataset aliases or unique physical tables (source side for relationships). Follow next_page until null with the same filters and revision. Review arrays, decisions and metric_offers page independently. Match by path and restart if generation_id or editing_revision_id changes. Report metric_limit (tables skipped for size). Historical review is null. Other sections are datasets and relationships. For new review.breakdowns keep the accepted path and send only options.add_dimensions. A subset or [] marks the entire offer reviewed. [] keeps current scope. To defer any sibling, omit the whole decision.',
+    'Omit section for a summary with revision metadata and counts only. names requires a section. Use section="review" on the current head (omit revision_id). Only section="review" returns decisions. Review and metrics accept page (10 items per array). For metrics, names selects exact metric names before paging. For review, use exact dataset aliases or unique physical tables (source side for relationships). Unknown review names fail the request. Follow next_page until null with the same filters and revision. Review arrays, decisions and metric_offers page independently. Match by path and restart if generation_id or editing_revision_id changes. Report metric_limit (tables skipped for size). Historical review is null. Use section="ossie" for complete saved model YAML and its warning. Omit names and page. Defaults to the draft, then publication. Other sections are datasets and relationships. For new review.breakdowns keep the accepted path and send only options.add_dimensions. A subset or [] marks the entire offer reviewed. [] keeps current scope. To defer any sibling, omit the whole decision.',
     true,
     {
       ...target,
       revision_id: z.uuid().optional(),
-      section: z.enum(['datasets', 'relationships', 'metrics', 'review']).optional(),
+      section: z.enum(['datasets', 'relationships', 'metrics', 'review', 'ossie']).optional(),
       names: z.array(name).optional(),
       page: z.int().positive().max(1000000).optional(),
     },
@@ -245,7 +245,14 @@ export function canAuthor(tool: ModelTool, access?: Partial<ModelAccess>) {
       : tool !== 'models_publish' || !!access.owner)
   );
 }
+class UnknownReviewTableError extends Error {
+  constructor(names: string[]) {
+    super('UNKNOWN_REVIEW_TABLE. No match for ' + JSON.stringify(names) +
+      '. Use exact dataset aliases or unique physical table names. Names are case-sensitive.');
+  }
+}
 export function modelError(error: unknown) {
+  if (error instanceof UnknownReviewTableError) return error.message;
   const message = error instanceof Error ? error.message : '';
   if (message.startsWith('INVALID_DEFINITION. ')) return message.slice(0, 400);
   if (message === 'ARCHIVE_REQUIRED')
@@ -557,13 +564,20 @@ function reviewTableFilter(names: string[], version: Version, generation?: Versi
     if (names.includes(alias)) selected.add(physical(schema, source.table));
     if (bare.has(source.table)) match(schema, source.table);
   });
-  return (item: Pick<Decision, 'path'> | Decision['path']) => {
+  function matches(item: Pick<Decision, 'path'> | Decision['path']) {
     const path = Array.isArray(item) ? item : item.path;
     const property = (path[0] === 'metric' && path.length === 4) ||
       (path.length > 2 && ['primary_key', 'description', 'relationship'].includes(String(path[0])));
     const schema = path[property ? 1 : 0], table = path[property ? 2 : 1];
     return typeof table === 'string' && typeof schema === 'string' && match(schema, table);
-  };
+  }
+  function assertKnown() {
+    // Check after reading all paths, including decisions outside this page.
+    const skipped = generation?.provenance?.generation?.declarations?.metric_limit;
+    const unknown = Array.from(bare).filter(name => !schemas.has(name) && !skipped?.includes(name));
+    if (unknown.length) throw new UnknownReviewTableError(unknown);
+  }
+  return { matches, assertKnown };
 }
 
 function modelPage(page: number) {
@@ -585,7 +599,8 @@ function reviewPage(
 ) {
   const evidence = review ? generation?.provenance?.generation : undefined;
   const skipped = evidence?.declarations?.metric_limit;
-  const matches = names && reviewTableFilter(names, version, review ? generation : undefined);
+  const filter = names && reviewTableFilter(names, version, review ? generation : undefined);
+  const matches = filter?.matches;
   const { slice, info } = modelPage(page);
   const entries = Object.entries(review ?? {}).map(([key, value]) => [
     key, Array.isArray(value) ? slice(matches ? value.filter(matches) : value) : value,
@@ -593,6 +608,7 @@ function reviewPage(
   const offers = matches ? evidence?.metric_offers?.filter(matches) : evidence?.metric_offers;
   const saved = version.provenance?.decisions ?? [];
   const decisions = matches ? saved.filter(matches) : saved;
+  filter?.assertKnown();
   return {
     review: review ? Object.fromEntries(entries) : null,
     decisions: slice(decisions),
@@ -665,6 +681,37 @@ function draftChanges(
   };
 }
 
+// editable_models checks workspace and datasource editor access, including for
+// published models that a viewer can otherwise read. Never export a client document.
+export async function exportModel(
+  client: DynamicSupabaseClient, workspace: string,
+  input: { datasource: string; model: string; revision_id?: string },
+) {
+  const address = { p_workspace_id: workspace, p_datasource_id: input.datasource, p_model: input.model };
+  const { models } = await rpc<{ models: Header[] }>(client, 'editable_models', address);
+  const [header] = models;
+  if (!header || header.model !== input.model) throw new Error('MODEL_REQUIRED');
+  const revision = input.revision_id ?? header.draft_id ?? header.publication_id;
+  if (!revision) throw new Error('DRAFT_REQUIRED');
+  const [row] = await rpc<Version[]>(client, 'get_semantic_model_revisions', {
+    ...address, p_revision_id: revision,
+  });
+  if (row?.revision_id !== revision || !row.definition || row.definition.name !== input.model ||
+      (row.status !== 'draft' && row.status !== 'published')) throw new Error('REVISION_CONFLICT');
+  const { exportOssie } = await import('../ossie/interchange.js');
+  try {
+    return {
+      model: input.model, revision_id: revision, status: row.status,
+      ...exportOssie(row.definition as unknown as Definition, input.datasource),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    if (message.startsWith('Unsupported or ambiguous properties in ') || message === 'Ossie export exceeds 8 MiB.')
+      throw new Error('INVALID_DEFINITION. ' + message);
+    throw new Error('INVALID_DEFINITION. Cannot export this revision as Ossie. Check the model and field bindings.');
+  }
+}
+
 export async function runModelTool(
   client: DynamicSupabaseClient,
   workspace: string,
@@ -684,6 +731,11 @@ export async function runModelTool(
       p_page: a.page ?? 1,
       p_archived: a.archived ?? false,
     });
+  const request = tool === 'models_get' ? modelTools.models_get.inputSchema.parse(a) : undefined;
+  if (request?.section === 'ossie') {
+    if (request.names !== undefined || request.page !== undefined) throw new Error('INVALID_REQUEST');
+    return exportModel(client, workspace, request);
+  }
   const addressed = { ...scope, p_model: a.model };
   const {
     models: [header],
@@ -756,9 +808,9 @@ export async function runModelTool(
     publication_id: header?.publication_id ?? null,
     link,
   };
-  if (tool === 'models_get') {
+  if (request) {
     if (!header) throw new Error('MODEL_REQUIRED');
-    const { revision_id, section, names, page } = modelTools.models_get.inputSchema.parse(a);
+    const { revision_id, section, names, page } = request;
     if (names !== undefined && !section) throw new Error('INVALID_REQUEST');
     if (page !== undefined && section !== 'review' && section !== 'metrics') throw new Error('INVALID_REQUEST');
     const version = revision_id ? (await read(revision_id))[0] : (current ?? generation);
