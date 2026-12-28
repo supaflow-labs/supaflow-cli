@@ -1,6 +1,7 @@
 import { Command } from 'commander';
 import { expect, it, vi } from 'vitest';
 import { registerMetricCommands } from '../src/commands/metrics.js';
+import { reviewedDefinition } from '../src/lib/modelValidation.js';
 import { modelTools } from '../src/lib/modelAuthoring.js';
 import { buildSupaflowArgv } from '../src/mcp/server.js';
 
@@ -75,3 +76,29 @@ it.each(['models_prepare_draft', 'models_save_draft'] as const)(
     }
   },
 );
+
+it('keeps the imported ANSI column binding during unrelated edits', () => {
+  const source = {
+    datasource_id: target.datasource,
+    catalog: 'warehouse',
+    schema: 'sales',
+    table: 'orders',
+  };
+  const expression = {
+    sql: 'o_orderkey',
+    nonportable_dialects: [{ dialect: 'ANSI_SQL', expression: 'o_orderkey' }],
+  };
+  const fields = [{ name: 'order_id', expression }];
+  const original = {
+    format_version: 1,
+    name: target.model,
+    datasets: [{ name: 'orders', source, fields }],
+    metrics: [],
+  };
+  const edited = { ...structuredClone(original), description: 'Sales summary' };
+  expect(reviewedDefinition(edited, original, target.datasource)).toEqual(edited);
+  edited.datasets[0].fields[0].expression.nonportable_dialects = [];
+  expect(() => reviewedDefinition(edited, original, target.datasource)).toThrow(
+    'Conflicting expression dialects',
+  );
+});

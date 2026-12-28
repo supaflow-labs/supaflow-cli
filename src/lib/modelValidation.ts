@@ -131,9 +131,9 @@ export function reviewedDefinition(doc: Definition, original: Definition, dataso
     }
   };
   // Only the server-side interchange preview may introduce column bindings.
-  const expressionKeys = mode === 'ossie-preview' ? ['sql', 'nonportable_dialects'] : ['sql'];
+  // Existing direct bindings may carry the same ANSI expression on ordinary edits.
   const validateExpression = (expr: NonNullable<Dataset['fields'][number]['expression']>) => {
-    allowed(expr, expressionKeys);
+    allowed(expr, ['sql', 'nonportable_dialects']);
     const dialects = expr.nonportable_dialects;
     if (dialects !== undefined) {
       if (!Array.isArray(dialects) || dialects.length !== 1 || dialects[0]?.dialect !== 'ANSI_SQL' ||
