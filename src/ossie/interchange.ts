@@ -1,4 +1,5 @@
 // Generated from supaflow-app by sync-metrics.mjs.
+import { sampleWarnings } from './sampleWarnings.js';
 import { physicalColumn } from './fieldBinding.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import { parseDocument, stringify, visit } from 'yaml';
@@ -14,8 +15,9 @@ type Context = {
   datasource: string;
   tables: readonly Table[];
   existing?: Definition;
-  // Supplied by catalog policy. The adapter never infers permission from a name.
+  // Suggestion eligibility only. An explicit scope is reviewed with the draft.
   eligible?: (table: Table, field: Field) => boolean;
+  warehouse?: boolean;
 };
 type Extension = { vendor_name: string; data: Record<string, unknown> };
 type Extra = { nonportable_extensions?: Extension[] };
@@ -71,9 +73,9 @@ const types: Record<string, string> = {
   XML: 'Opaque',
 };
 const maxBytes = 8 * 1024 * 1024;
-function requireSchema(doc: unknown): asserts doc is Document {
+function requireSchema(doc: unknown, message?: string): asserts doc is Document {
   const result = validate(doc);
-  if (!result.valid) throw new Error(result.errorMessage || 'Invalid Ossie document.');
+  if (!result.valid) throw new Error(message || result.errorMessage || 'Invalid Ossie document.');
 }
 function extension(data: Record<string, unknown>) {
   return { nonportable_extensions: [{ vendor_name: vendor, data }] };
@@ -87,8 +89,13 @@ function checkKeys(obj: object, keys: string[], path: string, errors: string[]) 
     } else errors.push(path + '.' + key);
   }
 }
+export class UnsupportedOssieItems extends Error {
+  constructor(readonly paths: string[]) {
+    super('Unsupported or ambiguous properties in ' + paths.join(', '));
+  }
+}
 function stop(errors: string[]) {
-  if (errors.length) throw new Error('Unsupported or ambiguous properties in ' + errors.join(', '));
+  if (errors.length) throw new UnsupportedOssieItems(errors);
 }
 
 export function exportOssie(doc: Definition, datasource: string) {
@@ -150,7 +157,10 @@ function parse(text: string) {
   if (Buffer.byteLength(text) > maxBytes) throw new Error('Ossie import exceeds 8 MiB.');
   const parsed = parseDocument(text, { uniqueKeys: true, stringKeys: true });
   const issue = parsed.errors[0] || parsed.warnings[0];
-  if (issue) throw new Error(issue.message);
+  if (issue) {
+    const line = issue.linePos?.[0]?.line;
+    throw new Error('Invalid YAML' + (line ? ' at line ' + line : '') + '. Check indentation and duplicate keys.');
+  }
   visit(parsed, {
     Alias() {
       throw new Error('YAML aliases are unsupported.');
@@ -161,12 +171,37 @@ function parse(text: string) {
     },
   });
   const input: unknown = parsed.toJS({ maxAliasCount: 0 });
-  requireSchema(input);
+  if (input && typeof input === 'object' && 'version' in input && input.version !== version)
+    throw new Error('Unsupported Ossie version. Use version ' + version + '.');
+  requireSchema(input, 'Invalid Ossie schema. Check the model name, datasets and field definitions.');
   return input;
 }
 
-export function importOssie(text: string, context: Context) {
+function sourceParts(source: Document['datasets'][number]['source']) {
+  return typeof source === 'string' ? source.split('.') : source.identifier;
+}
+
+function matchesSource(source: Dataset['source'], parts: string[]) {
+  const path = [source.catalog, source.schema, source.table].slice(-parts.length);
+  return parts.length === path.length && parts.every((name, i) => name === path[i]);
+}
+
+// Parse and validate once, before any catalog lookup. Only source names leave
+// the parser for resolution. The conversion always uses the validated document.
+export function prepareOssie(text: string) {
   const doc = parse(text);
+  return {
+    name: doc.name,
+    sources: doc.datasets.map(d => sourceParts(d.source)),
+    convert: (context: Context) => convert(doc, context),
+  };
+}
+
+export function importOssie(text: string, context: Context) {
+  return prepareOssie(text).convert(context);
+}
+
+function convert(doc: Document, context: Context) {
   const { existing, datasource } = context;
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -196,11 +231,9 @@ export function importOssie(text: string, context: Context) {
   const datasets = doc.datasets.map((d): Dataset => {
     const path = 'datasets.' + d.name;
     checkKeys(d, ['name', 'description', 'source', 'primary_key', 'unique_keys', 'fields'], path, errors);
-    const parts = typeof d.source === 'string' ? d.source.split('.') : d.source.identifier;
+    const parts = sourceParts(d.source);
     const matches = context.tables.filter(
-      ({ source: s }) =>
-        s.datasource_id === datasource &&
-        JSON.stringify([s.catalog, s.schema, s.table].slice(-parts.length)) === JSON.stringify(parts),
+      ({ source }) => source.datasource_id === datasource && matchesSource(source, parts),
     );
     const table = matches.length === 1 ? matches[0] : undefined;
     if (!table) errors.push(path + '.source');
@@ -250,7 +283,7 @@ export function importOssie(text: string, context: Context) {
         used.has(actual.toLowerCase()) ||
         table?.fields.some((c) => c.name.toLowerCase() === f.name.toLowerCase() && c.name !== actual)
       )
-        errors.push(key + '.expression');
+        errors.push(key + '.expression (' + actual + ')');
       used.add(actual.toLowerCase());
       if (physical) physicalFields.set(ref, physical);
       const settings = extra(f, key, [
@@ -266,11 +299,11 @@ export function importOssie(text: string, context: Context) {
         errors.push(key + '.canonical_type');
       if (Object.hasOwn(settings, 'exclude_samples') && typeof settings.exclude_samples !== 'boolean')
         errors.push(key + '.exclude_samples');
-      const type =
-        settings.canonical_type ??
-        original?.canonical_type ??
-        (f.datatype ? physical?.canonical_type : undefined);
+      // Warehouse bindings require the physical type even when portable YAML omits datatype.
+      const type = settings.canonical_type ?? original?.canonical_type ??
+        (f.datatype || context.warehouse ? physical?.canonical_type : undefined);
       if (
+        (context.warehouse && physical && !physical.canonical_type) ||
         (type !== undefined &&
           (typeof type !== 'string' ||
             !Object.hasOwn(types, type) ||
@@ -314,6 +347,8 @@ export function importOssie(text: string, context: Context) {
     if (cardinality !== 'ManyToOne') errors.push(key + '.cardinality');
     return { ...r, cardinality };
   });
+  const incomingNames = new Set(doc.metrics?.map(m => m.name));
+  const removesMetric = existing?.metrics.some(m => !incomingNames.has(m.name));
   const metrics = (doc.metrics ?? []).map((m): Metric => {
     const key = 'metrics.' + m.name;
     checkKeys(m, ['name', 'expression', 'description', 'nonportable_extensions'], key, errors);
@@ -371,7 +406,7 @@ export function importOssie(text: string, context: Context) {
         added(metric.allowed_filters, old.allowed_filters ?? old.allowed_dimensions) ||
         added(metric.allowed_joins, old.allowed_joins)
       )
-        errors.push(key + '.permissions');
+        errors.push(key + '.permissions (import cannot expand access on an existing metric. Review wider breakdowns, filters or joins in a separate draft edit.)');
       for (const name of metric.allowed_joins ?? []) {
         const a = existing?.relationships?.find((r) => r.name === name);
         const b = relationships?.find((r) => r.name === name);
@@ -386,13 +421,18 @@ export function importOssie(text: string, context: Context) {
       }
     } else if (dataset && !metric.allowed_dimensions) {
       const table = resolved.get(dataset);
-      const fields = datasets.find((d) => d.name === dataset)?.fields;
+      const base = datasets.find((d) => d.name === dataset);
+      const keys = new Set([
+        ...(base?.primary_key ?? []),
+        ...(relationships ?? []).filter(r => r.from === dataset).flatMap(r => r.from_columns),
+      ]);
       const dimensions =
-        fields
+        base?.fields
           ?.filter((f) => {
             const source = physicalFields.get(dataset + '.' + f.name);
             return (
               table &&
+              !keys.has(f.name) &&
               source &&
               !source.exclude_samples &&
               !f.exclude_samples &&
@@ -403,22 +443,10 @@ export function importOssie(text: string, context: Context) {
       proposed.push({ metric: m.name, dimensions });
     }
     if (!old && (metric.allowed_dimensions?.length || metric.allowed_joins?.length)) {
-      if (existing) errors.push(key + '.permissions');
+      // A rename can also change the formula. SQL text cannot establish identity.
+      if (removesMetric)
+        errors.push(key + '.permissions (review metric removals and new permissions in separate draft edits to avoid losing restrictions on a rename.)');
       warnings.push(key + ' requests new permissions. Review all breakdowns, filters and joins.');
-      for (const id of metric.allowed_dimensions ?? []) {
-        const [name, column] = id.split('.');
-        const table = resolved.get(name);
-        const field = physicalFields.get(id);
-        const modelField = datasets.find((d) => d.name === name)?.fields.find((f) => f.name === column);
-        if (
-          !field ||
-          !table ||
-          field.exclude_samples ||
-          modelField?.exclude_samples ||
-          !context.eligible?.(table, field)
-        )
-          errors.push(key + '.allowed_dimensions.' + id);
-      }
     }
     return metric;
   });
@@ -434,5 +462,6 @@ export function importOssie(text: string, context: Context) {
     }),
   );
   const baseline = existing ?? { format_version: 1, name: doc.name, datasets: [], metrics: [] };
-  return { draft: reviewedDefinition(definition, baseline, datasource, 'ossie-preview'), warnings, proposed };
+  const draft = reviewedDefinition(definition, baseline, datasource, 'ossie-preview');
+  return { draft, warnings: [...warnings, ...sampleWarnings(draft)], proposed };
 }

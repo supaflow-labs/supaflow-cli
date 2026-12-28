@@ -726,6 +726,8 @@ describe('stdio MCP input boundary', () => {
       ['models_get',target],
       ['models_get',{...target, section:'review', names:['case'], page:7}],
       ['models_get',{...target, section:'metrics', names:['count_case'], page:1}],
+      ['models_prepare_draft',{...target, ossie_yaml:'name: example'}],
+      ['models_save_draft',{...target, ossie_yaml:'name: example',confirm:true,approval:'b'.repeat(64)}],
       ['models_prepare_draft',{...target, changes}],
       ['models_prepare_draft',{...target, decisions}],
       ['models_save_draft',{...target, changes,confirm:true,approval:'a'.repeat(64)}],
