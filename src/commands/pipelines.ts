@@ -16,6 +16,7 @@ import {
   schemaMappingFromRpcRow,
   type SchemaMapping,
 } from '../lib/schema-file.js';
+import { pipelineFieldNameIssue } from '../lib/pipelineFieldsInput.js';
 import { resolveIdentifier, isUuid } from '../lib/resolve.js';
 import { softDeleteEntity } from '../lib/client.js';
 import { confirmDestructiveAction } from '../lib/confirmation.js';
@@ -160,6 +161,21 @@ async function validateObjectSelection(
       );
     }
   }
+  const issue = await pipelineFieldNameIssue(selected, rows, async (start, limit) => {
+    const { data, error } = await supabase.rpc('get_pipeline_metadata_mappings_keyset', {
+      p_pipeline_id: pipelineId,
+      p_datasource_id: datasourceId,
+      p_limit: limit,
+      p_after_fully_qualified_name: start ? rows[start - 1].fully_qualified_source_object_name : null,
+      p_include_fields: true,
+      p_deleted_object_mode: deletedObjectMode,
+    });
+    if (error || !Array.isArray(data)) {
+      throw new CliError('Pipeline field lookup failed.', ErrorCode.API_ERROR);
+    }
+    return data;
+  });
+  if (issue) throw new CliError(issue, ErrorCode.INVALID_INPUT);
 }
 
 interface SelectedSchemaRow extends Record<string, unknown> {

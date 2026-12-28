@@ -153,11 +153,29 @@ describe('readSchemaMappingFile', () => {
     { fields: [{ name: 'id', selected: true, deleted: 'no' }] },
     { fields: [{ name: 'id', selected: true, activation_target_field: [null] }] },
     { fields: [{ name: 'id', selected: true, activation_lookup: [1] }] },
+    { activation_target: 'Account' },
+    { activation_behaviour: true },
+    { selected_merge_keys: 'Id' },
+    { selected_merge_keys: ['Id', null] },
+    { fields: [{ name: 'id', selected: true, activation_target_field: ['A', 'A'] }] },
+    { fields: [{ name: 'id', selected: true, activation_target_field: 'A', activation_lookup: [null, null] }] },
+    { fields: [{ name: 'id', selected: true, activation_target_field: 'A', activation_lookup: { relationship_api_name: false } }] },
     { fields: [{ name: 'id', selected: true }, { name: 'id', selected: false }] },
   ])('rejects malformed field selections %j', attributes => {
     const selection = { fully_qualified_name: 'schema.orders', selected: true, ...attributes };
     const file = writeFile('bad-fields.json', JSON.stringify([selection]));
-    expect(() => readSchemaMappingFile(file)).toThrow(/fields/i);
+    expect(() => readSchemaMappingFile(file)).toThrow(/fields|activation setting/i);
+  });
+
+  it('keeps null and omitted key and cursor flags distinct from explicit overrides on import', () => {
+    const fields = [
+      { name: 'id', selected: true, primary_key: true, cursor_field: false },
+      { name: 'updated_at', selected: true, primary_key: false, cursor_field: true },
+      { name: 'notes', selected: true, primary_key: null, cursor_field: null },
+      { name: 'email', selected: false },
+    ];
+    const rows = [{ fully_qualified_name: 'schema.orders', selected: true, fields }];
+    expect(readSchemaMappingFile(writeFile('flags.json', JSON.stringify(rows)))).toStrictEqual(rows);
   });
 
   it('round-trips exported flags, activation mappings and absent field lists', () => {
@@ -171,8 +189,23 @@ describe('readSchemaMappingFile', () => {
         { name: ' email ', selected: false, deleted: true },
       ] },
     }, { withFields: true });
+    expect(exported.fields).toContainEqual({ name: 'notes', selected: true, primary_key: null, cursor_field: null });
     const rows = [exported, { ...row, fields: null }, { ...row, fields: [] }, row];
     expect(readSchemaMappingFile(writeFile('selections.json', JSON.stringify(rows)))).toEqual(rows);
+  });
+
+  it('keeps saved activation values and explicit nulls ahead of stale catalog defaults', () => {
+    const saved = {
+      activation_target: { object: 'Contact' }, activation_behaviour: null, selected_merge_keys: ['Id'],
+    };
+    const row = schemaMappingFromRpcRow({
+      fully_qualified_source_object_name: ' contacts ',
+      selected_source_metadata: { selected: true, ...saved },
+      merged_metadata: { activation_target: { object: 'Account' }, activation_behaviour: { mode: 'old' },
+        selected_merge_keys: ['other'], fields: [] },
+    }, { withFields: true });
+    expect(row).toEqual({ fully_qualified_name: ' contacts ', selected: true, fields: [], ...saved });
+    expect(readSchemaMappingFile(writeFile('activation.json', JSON.stringify([row])))).toEqual([row]);
   });
 
   it('accepts valid fields array with objects', () => {
@@ -277,7 +310,7 @@ describe('schemaMappingFromRpcRow', () => {
     expect(result).toEqual({
       fully_qualified_name: 'public.new_table',
       selected: false,
-      fields: [{ name: 'id', selected: false, primary_key: false, cursor_field: false }],
+      fields: [{ name: 'id', selected: false }],
     });
   });
 
@@ -298,9 +331,9 @@ describe('schemaMappingFromRpcRow', () => {
       }, { withFields: true });
 
       expect(result.fields).toEqual([
-        { name: 'lastActivity', selected: true, deleted: false, primary_key: false, cursor_field: false },
-        { name: 'lastActivity__v_text', selected: true, deleted: true, primary_key: false, cursor_field: false },
-        { name: 'id', selected: true, primary_key: true, cursor_field: false },
+        { name: 'lastActivity', selected: true, deleted: false },
+        { name: 'lastActivity__v_text', selected: true, deleted: true },
+        { name: 'id', selected: true, primary_key: true },
       ]);
     },
   );

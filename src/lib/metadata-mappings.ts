@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { CliError, ErrorCode } from './errors.js';
 import type { MappingSaveResult, SchemaMapping } from './schema-file.js';
+import { hasMappingCounts } from './pipelineFieldsInput.js';
 import { fetchAllRowsByKey } from './supabase-pagination.js';
 
 export const MAX_MAPPING_SAVE_CHUNK_BYTES = 900 * 1024;
@@ -72,13 +73,13 @@ export async function savePipelineMetadataMappings(
       throw new CliError(`Failed to save object selections: ${error.message}`, ErrorCode.API_ERROR);
     }
 
-    const result = Array.isArray(data) ? (data[0] as MappingSaveResult | undefined) : undefined;
-    if (!result) {
+    if (!hasMappingCounts(data, batch.length)) {
       throw new CliError(
-        'No result returned from save_pipeline_metadata_mappings.',
+        'Invalid result from save_pipeline_metadata_mappings. Check the saved selection before retrying.',
         ErrorCode.API_ERROR,
       );
     }
+    const result = data[0] as MappingSaveResult;
     totals.processed_count += result.processed_count;
     totals.inserted_count += result.inserted_count;
     totals.updated_count += result.updated_count;

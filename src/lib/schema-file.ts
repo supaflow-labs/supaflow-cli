@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { CliError, ErrorCode } from './errors.js';
-import { fieldSelectionError, pipelineFieldsInput } from './pipelineFieldsInput.js';
+import { activationSettingsInput, fieldSelectionError, pipelineFieldsInput } from './pipelineFieldsInput.js';
 
 export interface SchemaMapping {
   fully_qualified_name: string;
@@ -37,8 +37,9 @@ function toFieldSelection(fields: unknown): Array<JsonObject> | null {
     const mapped: JsonObject = {
       name: source.name,
       selected: source.selected === true,
-      primary_key: source.primary_key === true,
-      cursor_field: source.cursor_field === true,
+      // Only explicit false overrides an inherited true flag.
+      ...(hasOwn(source, 'primary_key') && { primary_key: source.primary_key }),
+      ...(hasOwn(source, 'cursor_field') && { cursor_field: source.cursor_field }),
     };
 
     // Retain source deletion state for readers of saved selections. Selection
@@ -102,14 +103,9 @@ export function schemaMappingFromRpcRow(
   if (options.withFields) {
     mapping.fields = toFieldSelection(metadata.fields);
   }
-  if (hasOwn(metadata, 'activation_target')) {
-    mapping.activation_target = metadata.activation_target;
-  }
-  if (hasOwn(metadata, 'activation_behaviour')) {
-    mapping.activation_behaviour = metadata.activation_behaviour;
-  }
-  if (hasOwn(metadata, 'selected_merge_keys')) {
-    mapping.selected_merge_keys = metadata.selected_merge_keys;
+  for (const key of ['activation_target', 'activation_behaviour', 'selected_merge_keys'] as const) {
+    if (selectedMetadata && hasOwn(selectedMetadata, key)) mapping[key] = selectedMetadata[key];
+    else if (hasOwn(metadata, key)) mapping[key] = metadata[key];
   }
 
   return mapping;
@@ -155,7 +151,7 @@ export function readSchemaMappingFile(filePath: string): SchemaMapping[] {
         ErrorCode.INVALID_INPUT,
       );
     }
-    if (typeof item.fully_qualified_name !== 'string' || item.fully_qualified_name.length === 0) {
+    if (typeof item.fully_qualified_name !== 'string' || !item.fully_qualified_name.trim()) {
       throw new CliError(
         `Item at index ${i} is missing required field "fully_qualified_name".`,
         ErrorCode.INVALID_INPUT,
@@ -169,6 +165,11 @@ export function readSchemaMappingFile(filePath: string): SchemaMapping[] {
     }
     if ('foreign_keys' in item || 'foreignKeys' in item || 'sensitive' in item) {
       throw new CliError(`Item at index ${i} cannot set discovery metadata.`, ErrorCode.INVALID_INPUT);
+    }
+    const activation = activationSettingsInput.safeParse(item);
+    if (!activation.success) {
+      const key = activation.error.issues[0].path.join('.');
+      throw new CliError(`Item at index ${i}: invalid activation setting ${key}.`, ErrorCode.INVALID_INPUT);
     }
     const fields = pipelineFieldsInput.safeParse(item.fields);
     if (!fields.success) {
