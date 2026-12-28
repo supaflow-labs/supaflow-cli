@@ -132,3 +132,13 @@ it('exports YAML on stdout, with the portability warning kept separate from the 
     stderr.mockRestore();
   }
 });
+
+it('reports a missing Ossie file before calling the server', async () => {
+  const program = new Command().exitOverride();
+  registerMetricCommands(program);
+  rpc.mockClear();
+  await expect(program.parseAsync(['models', 'prepare-draft', '--datasource', target.datasource,
+    '--model', target.model, '--ossie-file', 'missing-ossie-test-file.yaml'], { from: 'user' }))
+    .rejects.toMatchObject({ code: 'NOT_FOUND', message: expect.stringMatching(/Ossie file not found/i) });
+  expect(rpc).not.toHaveBeenCalled();
+});

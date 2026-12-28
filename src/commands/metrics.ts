@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { Command } from 'commander';
 import { json } from 'node:stream/consumers';
 import { withAuth } from '../lib/middleware.js';
@@ -25,6 +26,10 @@ export function registerMetricCommands(program: Command) {
     const command = groups.get(group)!.command(action.join('-')).description(spec.description);
     if (tool === 'models_list') command.option('--capabilities', 'Show available authoring permissions');
     for (const field of Object.keys(spec.inputSchema.shape)) {
+      if (field === 'ossie_yaml') {
+        command.option('--ossie-file <path>', 'Import a complete Ossie YAML file instead of edits');
+        continue;
+      }
       const flag = '--' + field.replaceAll('_', '-') + (['archived', 'confirm'].includes(field) ? '' : ' <value>');
       command.option(
         flag,
@@ -51,6 +56,16 @@ export function registerMetricCommands(program: Command) {
           } else {
             for (const [key, value] of Object.entries(options)) {
               const field = key.replace(/[A-Z]/g, (c) => '_' + c.toLowerCase());
+              if (field === 'ossie_file') {
+                try {
+                  input.ossie_yaml = await readFile(String(value), 'utf8');
+                } catch (error) {
+                  if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+                    throw new CliError('Ossie file not found. Check the path passed to --ossie-file.', 'NOT_FOUND' as ErrorCode);
+                  throw new CliError('Cannot read the Ossie file. Check the path and file permissions.', 'INVALID_INPUT' as ErrorCode);
+                }
+                continue;
+              }
               input[field] = [
                 'dimensions',
                 'order_by',
@@ -77,13 +92,16 @@ export function registerMetricCommands(program: Command) {
           }
           printOutput(formatGetJson(result));
         } catch (e) {
+          if (e instanceof CliError) throw e;
           if (authoring) {
             const message = modelError(e instanceof SyntaxError ? new Error('INVALID_REQUEST') : e);
+            if (e instanceof Error && /^OSSIE_(PREVIEW|SAVE)_FAILED$/.test(e.message))
+              throw new CliError(message, 'API_ERROR' as ErrorCode);
             throw new CliError(
               message,
               (message === 'ACCESS_DENIED'
                 ? 'FORBIDDEN'
-                : /CHANGED|CONFLICT/.test(message)
+                : /CHANGED|CONFLICT|MODEL_NAME_IN_USE|MODEL_ARCHIVED/.test(message)
                   ? 'CONFLICT'
                   : 'INVALID_INPUT') as ErrorCode,
             );

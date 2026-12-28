@@ -7,6 +7,7 @@ import { z } from 'zod';
 
 import { reviewedDefinition, reviewSchema } from './modelValidation.js';
 import type { Definition } from './modelValidation.js';
+import { sampleWarnings } from '../ossie/sampleWarnings.js';
 import { queryResults } from './query.api.js';
 
 const name = z.string().trim().min(1).max(255);
@@ -62,6 +63,7 @@ const edit = z.union([
 ]);
 const proposal = {
   ...target,
+  ossie_yaml: z.string().min(1).optional().describe('Complete Ossie YAML in place of changes and decisions. Preview the entire replacement draft before confirming.'),
   changes: z.array(edit).max(200).default([]),
   decisions: z
     .array(
@@ -117,13 +119,13 @@ export const modelTools = {
   ),
   models_prepare_draft: spec(
     'Preview draft changes',
-    'Supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields [{name}]. Authored metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Omitted allowed_filters inherits approved breakdowns including future additions. An explicit list limits filters and [] disables them. Preview shows only changed entries and affected dependencies. Read {field_set: i} as field_sets[i] in this preview only. Review removed_paths and metric_scope_losses. Include accepted structural values. For generated metrics use exact metric_offers paths without SQL. Use alternative.path only for an approved all-row population. Set options.confirmed only after the reviewer resolves the questions, exclude for unwanted dimensions, name and description for reviewed wording. Omit unresolved decisions. Never writes.',
+    'Use ossie_yaml alone for Ossie import. Review warnings, affected metrics and removed fields. Otherwise supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields [{name}]. Authored metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Omitted allowed_filters inherits approved breakdowns including future additions. An explicit list limits filters and [] disables them. Preview shows only changed entries and affected dependencies. Read {field_set: i} as field_sets[i] in this preview only. Review removed_paths and metric_scope_losses. Include accepted structural values. For generated metrics use exact metric_offers paths without SQL. Use alternative.path only for an approved all-row population. Set options.confirmed only after the reviewer resolves the questions, exclude for unwanted dimensions, name and description for reviewed wording. Omit unresolved decisions. Never writes.',
     true,
     proposal,
   ),
   models_save_draft: spec(
     'Save a reviewed draft',
-    'Repeat the prepared changes and approval with confirm=true after explicit user confirmation. A changed draft requires a new preview.',
+    'For import, repeat the exact ossie_yaml. This saves a draft only. Repeat the prepared changes and approval with confirm=true after explicit user confirmation. A changed draft requires a new preview.',
     false,
     { ...proposal, confirm: z.literal(true), approval: z.string().length(64) },
     true,
@@ -158,7 +160,7 @@ export const modelTools = {
   ),
   models_publish: spec(
     'Publish a checked draft',
-    'Review the exact diff, dependencies, warnings and check coverage. Validation never authorizes publication.' +
+    'Review the exact diff, dependencies, warnings and check coverage. Show any sensitive breakdown and filter warnings to the owner before approval. Validation never authorizes publication.' +
       review,
     false,
     { ...target, ...confirm },
@@ -231,6 +233,7 @@ type Check = {
   dependencies?: string[];
 };
 type Plan = {
+  sample_exclusions?: string[];
   checks: Check[];
   approval: string;
   ready: boolean;
@@ -245,6 +248,13 @@ export function canAuthor(tool: ModelTool, access?: Partial<ModelAccess>) {
       : tool !== 'models_publish' || !!access.owner)
   );
 }
+// Only adapter-generated item paths may exceed the ordinary backend error limit.
+class OssieItemError extends Error {
+  constructor(paths: string[]) {
+    super('INVALID_DEFINITION. Unsupported or ambiguous properties in ' +
+      paths.map(path => JSON.stringify(path).slice(1, -1)).join(', '));
+  }
+}
 class UnknownReviewTableError extends Error {
   constructor(names: string[]) {
     super('UNKNOWN_REVIEW_TABLE. No match for ' + JSON.stringify(names) +
@@ -252,9 +262,17 @@ class UnknownReviewTableError extends Error {
   }
 }
 export function modelError(error: unknown) {
-  if (error instanceof UnknownReviewTableError) return error.message;
+  if (error instanceof UnknownReviewTableError || error instanceof OssieItemError) return error.message;
   const message = error instanceof Error ? error.message : '';
   if (message.startsWith('INVALID_DEFINITION. ')) return message.slice(0, 400);
+  if (message === 'OSSIE_SAVE_FAILED')
+    return 'Ossie draft save failed. Check the current draft, then preview and try again.';
+  if (message === 'OSSIE_PREVIEW_FAILED')
+    return 'Ossie import preview failed. Try again.';
+  if (message === 'MODEL_NAME_IN_USE')
+    return 'MODEL_NAME_IN_USE. This model name is already in use. Choose a different name.';
+  if (message === 'MODEL_ARCHIVED')
+    return 'MODEL_ARCHIVED. Restore this model from the archived list in Catalog or choose a different name.';
   if (message === 'ARCHIVE_REQUIRED')
     return 'ARCHIVE_REQUIRED. Use models_archive for an unpublished named model.';
   if (message === 'REVIEW_CHANGED')
@@ -712,6 +730,58 @@ export async function exportModel(
   }
 }
 
+// Catalog supplies its authenticated actor. Programmatic clients also pass
+// the model-authoring gate in runModelTool before entering this path.
+export async function importModel(
+  client: DynamicSupabaseClient, workspace: string, actor: string,
+  input: { datasource: string; model?: string; ossie_yaml: string; confirm?: boolean; approval?: string },
+) {
+  const { reviewOssieDraft, UnsupportedOssieItems } = await import('../ossie/draft.js');
+  const { datasource, ossie_yaml, confirm, approval } = input;
+  if ((confirm !== undefined || approval !== undefined) && (confirm !== true || !approval || !input.model))
+    throw new Error('INVALID_REQUEST');
+  try {
+    const result = await reviewOssieDraft(client, { workspace, datasource, model: input.model }, ossie_yaml, actor,
+      confirm && approval ? { confirm, approval } : undefined);
+    const model = 'draft' in result ? result.draft.name : input.model!;
+    const link = '/catalog?tab=models&datasource=' + datasource + '&model=' + encodeURIComponent(model);
+    if ('revision_id' in result) return { model, link, revision_id: result.revision_id };
+    const before = (result.before ?? { name: model, datasets: [], metrics: [] }) as Document;
+    const after = result.draft as Document;
+    const removed_paths: string[][] = [];
+    for (const key of ['datasets', 'relationships', 'metrics'] as const) {
+      const names = new Set(after[key]?.map(item => item.name));
+      for (const row of before[key] ?? []) if (!names.has(row.name)) removed_paths.push([key, row.name]);
+    }
+    const retained = new Map(result.draft.datasets.map(dataset => [dataset.name, dataset]));
+    for (const dataset of result.before?.datasets ?? []) {
+      const next = retained.get(dataset.name);
+      if (!next) continue; // The whole dataset was already listed.
+      const fields = new Set(next.fields.map(field => field.name));
+      for (const field of dataset.fields) {
+        if (!fields.has(field.name)) removed_paths.push(['datasets', dataset.name, 'fields', field.name]);
+      }
+    }
+    const losses = metricScopeLosses(before, new Map(after.metrics.map(m => [m.name, m])), removed_paths);
+    return {
+      model, link, existing: !!result.before, approval: result.approval,
+      warnings: result.warnings, proposed: result.proposed, removed_paths,
+      description_before: result.before?.description ?? null, description_after: result.draft.description ?? null,
+      ...draftChanges(before, after, [], [], losses),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    if (error instanceof UnsupportedOssieItems) throw new OssieItemError(error.paths);
+    if (message === 'MODEL_NAME_WHITESPACE') throw new Error('INVALID_DEFINITION. Remove leading and trailing whitespace from the YAML model name.');
+    if (message === 'MODEL_NAME_MISMATCH') throw new Error('INVALID_DEFINITION. The YAML model name must match the target.');
+    if (/^(Unknown or unavailable table |Ambiguous table )/.test(message))
+      throw new Error('INVALID_DEFINITION. ' + message);
+    if (modelError(error).startsWith('Model operation unavailable'))
+      throw new Error(confirm ? 'OSSIE_SAVE_FAILED' : 'OSSIE_PREVIEW_FAILED');
+    throw error;
+  }
+}
+
 export async function runModelTool(
   client: DynamicSupabaseClient,
   workspace: string,
@@ -735,6 +805,10 @@ export async function runModelTool(
   if (request?.section === 'ossie') {
     if (request.names !== undefined || request.page !== undefined) throw new Error('INVALID_REQUEST');
     return exportModel(client, workspace, request);
+  }
+  if ('ossie_yaml' in a && a.ossie_yaml !== undefined) {
+    if (a.changes.length || a.decisions.length || a.reviewed_catalog_ids !== undefined) throw new Error('INVALID_REQUEST');
+    return importModel(client, workspace, access.actor, { ...a, ossie_yaml: a.ossie_yaml });
   }
   const addressed = { ...scope, p_model: a.model };
   const {
@@ -958,10 +1032,12 @@ export async function runModelTool(
   const inspect = () => rpc<Plan>(client, 'semantic_validation', expected);
   let plan = await inspect();
   if (tool === 'models_publish') {
-    const approval = approve(plan.approval);
+    const warnings = sampleWarnings(current.definition as Definition, plan.sample_exclusions);
+    const approval = approve([plan.approval, warnings]);
     if (!('confirm' in a && a.confirm))
       return {
         ...context,
+        warnings,
         before: await detail(header.publication_id),
         after: current.definition,
         decisions: current.provenance?.decisions,

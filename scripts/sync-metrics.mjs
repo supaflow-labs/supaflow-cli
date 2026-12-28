@@ -17,6 +17,8 @@ const operations = app('lib/api/publishedMetrics.ts').replace(/^import type .* f
   .replace('const live: Revision =', 'const live: { is_current: boolean; status: string; model: string; version: number; revision_id: string; revision: string; definition: Definition; bindings_current: boolean | null } =');
 const modelValidation = types + app('components/catalog/modelValidation.ts').replace(/^import type .*$/gm,'');
 const modelAuthoring = app('lib/api/modelAuthoring.ts')
+  .replace("import('../ossie/draft')", "import('../ossie/draft.js')")
+  .replace("@/components/catalog/sampleWarnings", "../ossie/sampleWarnings.js")
   .replace("import('../ossie/interchange')", "import('../ossie/interchange.js')")
   .replace("from '../../components/catalog/modelValidation'", "from './modelValidation.js'")
   .replace("from '../../components/catalog/review'", "from './modelValidation.js'").replace(/^import type .* from '@.*$/gm, '')
@@ -37,10 +39,16 @@ for (const [name, body] of Object.entries({ ...pipelineInputs, modelValidation, 
 
 // Package the pinned adapter, schema and upstream notices together.
 const ossie = {
-  'interchange.ts': app('lib/ossie/interchange.ts')
+  ...Object.fromEntries(['draft', 'catalog', 'interchange'].map(name => [name + '.ts', app('lib/ossie/' + name + '.ts')
+    .replace("import type { DynamicSupabaseClient } from '@/lib/supabaseTypes'", "import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js'")
+    .replace('@/components/catalog/sampleWarnings', './sampleWarnings.js')
     .replace('@/components/catalog/fieldBinding', './fieldBinding.js')
     .replace('@/components/catalog/review', '../lib/modelValidation.js')
-    .replace('@/components/catalog/modelValidation', '../lib/modelValidation.js'),
+    .replace('@/components/catalog/modelValidation', '../lib/modelValidation.js')
+    .replace('../api/modelAuthoring', '../lib/modelAuthoring.js')
+    .replaceAll("from './interchange'", "from './interchange.js'")
+    .replace("from './catalog'", "from './catalog.js'")])),
+  'sampleWarnings.ts': app('components/catalog/sampleWarnings.ts').replace('./review', '../lib/modelValidation.js'),
   'fieldBinding.ts': app('components/catalog/fieldBinding.ts').replace('./review', '../lib/modelValidation.js'),
   'ossie-schema.json': app('lib/ossie/ossie-schema.json'),
   LICENSE: app('lib/ossie/LICENSE'),
