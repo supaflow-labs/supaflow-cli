@@ -574,6 +574,21 @@ describe('savePipelineMetadataMappings', () => {
     expect(() => assertMappingSaveSuccess([result])).toThrow(/1 of 2 object\(s\) failed/);
   });
 
+  it.each([
+    { data: [] },
+    { data: [{ processed_count: 1 }] },
+    { data: [{ processed_count: 1, error_count: null }] },
+    { data: successfulResult(0) },
+    { data: [...successfulResult(1), ...successfulResult(1)] },
+  ])('stops before the next batch on an unverified response %j', async ({ data }) => {
+    const rpc = vi.fn().mockResolvedValue({ data, error: null });
+    await expect(savePipelineMetadataMappings(
+      { rpc } as unknown as Pick<SupabaseClient, 'rpc'>, 'pipeline-1', 'source-1',
+      [mapping('a'), mapping('b')], { maxChunkObjects: 1 },
+    )).rejects.toThrow(/Check the saved selection/);
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
   it('stops after an RPC-level chunk failure', async () => {
     const rpc = vi.fn().mockResolvedValue({
       data: null,

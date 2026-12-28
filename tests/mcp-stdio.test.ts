@@ -646,7 +646,7 @@ describe('CLI and stdio MCP read parity', () => {
     expect(rows).toStrictEqual(withFields ? [
       { ...objects[0], fields: null },
       { ...objects[1], fields: [] },
-      { ...objects[2], fields: [{ name: 'email', selected: false, primary_key: false, cursor_field: false }] },
+      { ...objects[2], fields: [{ name: 'email', selected: false }] },
     ] : objects);
     const directory = mkdtempSync(path.join(tmpdir(), 'schema-export-'));
     try {

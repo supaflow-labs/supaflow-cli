@@ -1,6 +1,12 @@
 // Keep the standalone bundle independent of a sibling checkout at runtime.
 import { readFileSync, writeFileSync } from 'node:fs';
 const app = file => readFileSync(new URL('../../supaflow-app/src/' + file, import.meta.url), 'utf8');
+// Use the Java export verbatim. The CLI also uses its own runtime schemas.
+const backendTypes = new URL('../src/types/backendTypes.ts', import.meta.url);
+const exportedTypes = app('types/backend/backendTypes.ts');
+if (process.argv.includes('--check')) {
+  if (readFileSync(backendTypes, 'utf8') !== exportedTypes) throw new Error('backendTypes.ts differs from the Java export');
+} else writeFileSync(backendTypes, exportedTypes);
 const review = app('components/catalog/review.ts');
 const types = review.slice(review.indexOf('export type Field ='), review.indexOf('type Group ='));
 const artifact = app('lib/transformationArtifactApi.ts');

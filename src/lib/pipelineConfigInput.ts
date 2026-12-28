@@ -24,6 +24,62 @@ const namespaceRules = z.union([
 ]);
 const positiveInteger = z.int32().positive().nullable();
 
+// Match FileFormat's Jackson subtypes. Keep descriptions on the inner types
+// so nullable options use separate JSON Schema branches for MCP clients.
+const formatString = (description: string) => z.string().describe(description).nullish();
+const formatFlag = (description: string) => z.boolean().describe(description).nullish();
+const commonOptions = {
+  compression: formatString('Compression algorithm'),
+  null_if: z.array(z.string()).nullish(),
+  trim_space: formatFlag('Trim surrounding spaces'),
+  replace_invalid_characters: formatFlag('Replace invalid characters'),
+};
+const textOptions = {
+  ...commonOptions,
+  file_extension: formatString('File extension'),
+  date_format: formatString('Date format'),
+  time_format: formatString('Time format'),
+  timestamp_format: formatString('Timestamp format'),
+  binary_format: formatString('Binary encoding'),
+  skip_byte_order_mark: formatFlag('Skip a leading byte order mark'),
+};
+const fileFormat = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('CSV'),
+    ...textOptions,
+    record_delimiter: formatString('Record delimiter'),
+    field_delimiter: formatString('Field delimiter'),
+    parse_header: formatFlag('Parse the header row'),
+    skip_header: z.int32().nullish(),
+    skip_blank_lines: formatFlag('Skip blank lines'),
+    escape: formatString('Escape character'),
+    escape_unenclosed_field: formatString('Escape character in unquoted fields'),
+    field_optionally_enclosed_by: formatString('Optional field quote character'),
+    error_on_column_count_mismatch: formatFlag('Fail on a column count mismatch'),
+    empty_field_as_null: formatFlag('Treat empty fields as null'),
+    encoding: formatString('Character encoding'),
+  }),
+  z.strictObject({
+    type: z.literal('JSON'),
+    ...textOptions,
+    enable_octal: formatFlag('Allow octal numbers'),
+    allow_duplicate: formatFlag('Allow duplicate object keys'),
+    strip_outer_array: formatFlag('Remove the outer array'),
+    strip_null_values: formatFlag('Remove null values'),
+    ignore_utf8_errors: formatFlag('Ignore UTF-8 errors'),
+    multi_line: formatFlag('Allow records spanning multiple lines'),
+  }),
+  z.strictObject({
+    type: z.literal('PARQUET'),
+    ...commonOptions,
+    snappy_compression: formatFlag('Use Snappy compression'),
+    binary_as_text: formatFlag('Read binary values as text'),
+    use_logical_type: formatFlag('Use Parquet logical types'),
+    use_vectorized_scanner: formatFlag('Use the vectorized scanner'),
+  }),
+  z.strictObject({ type: z.literal('ORC'), ...commonOptions }),
+]);
+
 export const pipelineConfigInput = z.strictObject({
   pipeline_type: z.enum(['REPLICATION', 'ACTIVATION']),
   ingestion_mode: z.enum(['INCREMENTAL', 'HISTORICAL_PLUS_INCREMENTAL', 'HISTORICAL']),
@@ -56,7 +112,7 @@ export const pipelineConfigInput = z.strictObject({
   pipeline_version_config: metadata.nullable(),
   source_config: metadata.nullable(),
   destination_config: metadata.nullable(),
-  file_format: z.object({ type: z.enum(['CSV', 'JSON', 'PARQUET', 'ORC']) }).catchall(z.json()).nullable(),
+  file_format: fileFormat.nullable(),
 }).partial();
 
 // Never echo configuration values in an error.

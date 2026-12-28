@@ -113,7 +113,9 @@ beforeEach(() => {
     if (name === 'get_active_pipeline_version') return { data: [{ id: 'version-1' }], error: null };
     if (name === 'get_pipeline_object_fields' || name === 'get_pipeline_metadata_mappings_keyset') {
       const catalog = [
-        { fully_qualified_source_object_name: 'public.events', source_metadata: { skipped_reason: 'MISSING_CURSOR' } },
+        { fully_qualified_source_object_name: 'public.events',
+          source_metadata: { skipped_reason: 'MISSING_CURSOR', fields: [{ name: 'id' }, { name: ' Email ' }] },
+          selected_source_metadata: { selected: true, fields: [{ name: 'old_name', selected: true }] } },
         { fully_qualified_source_object_name: 'public.blocked', source_metadata: { skipped_reason: 'UNSUPPORTED_TYPE' } },
         { fully_qualified_source_object_name: 'public.removed', merged_metadata: { deleted: true },
           selected_source_metadata: { selected: true } },
@@ -127,8 +129,8 @@ beforeEach(() => {
       return {
         data: [
           {
-            processed_count: 1,
-            inserted_count: 1,
+            processed_count: (params?.p_mappings as unknown[]).length,
+            inserted_count: (params?.p_mappings as unknown[]).length,
             updated_count: 0,
             snapshotted_count: 0,
             error_count: 0,
@@ -195,6 +197,9 @@ describe('pipeline config input', () => {
       { upload_error_files_to_control_plane: 'true' }, { ingestion_parallelism: 1.5 },
       { checksum_threshold_percent: '2' }, { pipeline_prefix: 0 }, { is_custom_prefix: 1 },
       { file_format: 'CSV' }, { namespace_rules: 'unknown' }, { source_config: [] },
+      { file_format: { type: 'CSV', skip_header: 'oops' } },
+      { file_format: { type: 'CSV', skip_hedaer: 1 } },
+      { file_format: { type: 'JSON', skip_header: 1 } },
     ]) {
       for (const viaMcp of [false, true]) {
         await expect(run(action, patch, viaMcp)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
@@ -233,6 +238,64 @@ describe('pipeline object availability at save time', () => {
     expect(mocks.insert).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('checks exact current field names before create and save (MCP=%s)', async viaMcp => {
+    for (const name of ['ID', 'id ', 'old_name']) {
+      const input = [{ ...valid, fields: [{ name, selected: true }] }];
+      await expect(select(input, viaMcp)).rejects.toThrow(/Unknown field.*public.events/);
+      await expect(run('create', {}, viaMcp)).rejects.toThrow(/Unknown field.*public.events/);
+    }
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_pipeline_metadata_mappings', expect.anything());
+    expect(mocks.rpc).not.toHaveBeenCalledWith('get_and_reserve_schema_prefix', expect.anything());
+    expect(mocks.insert).not.toHaveBeenCalled();
+
+    const exact = [{ ...valid, fields: [{ name: ' Email ', selected: true }] }];
+    await select(exact, viaMcp);
+    expect(mocks.rpc).toHaveBeenCalledWith('save_pipeline_metadata_mappings', expect.objectContaining({
+      p_mappings: exact,
+    }));
+  });
+
+  it('checks only explicit fields on sparse keyset pages before saving any mappings', async () => {
+    const rows = ['a', 'b', 'c', 'd', 'e'].map(fully_qualified_source_object_name => ({
+      fully_qualified_source_object_name, source_metadata: { fields: [{ name: 'id' }] },
+    }));
+    mocks.rpc.mockResolvedValueOnce({ data: rows, error: null })
+      .mockResolvedValueOnce({ data: [], error: null })
+      .mockResolvedValueOnce({ data: rows.slice(1, 3), error: null })
+      .mockResolvedValueOnce({ data: rows.slice(4), error: null });
+    const mapping = (fully_qualified_name: string, name: string) => ({
+      fully_qualified_name, selected: true, fields: [{ name, selected: true }],
+    });
+    const inputs = [
+      mapping('e', 'idd'), { fully_qualified_name: 'a', selected: true, fields: null }, mapping('c', 'id'),
+      { fully_qualified_name: 'd', selected: true, fields: [] }, mapping('b', 'id'),
+    ];
+    await expect(select(inputs)).rejects.toThrow('Unknown field "idd" on e');
+    expect(mocks.rpc.mock.calls.map(([method, args]) => [
+      method, args.p_include_fields, args.p_after_fully_qualified_name, args.p_limit,
+    ])).toEqual([
+      ['get_pipeline_metadata_mappings_keyset', false, null, 500],
+      ['get_pipeline_metadata_mappings_keyset', false, 'e', 500],
+      ['get_pipeline_metadata_mappings_keyset', true, 'a', 2],
+      ['get_pipeline_metadata_mappings_keyset', true, 'd', 1],
+    ]);
+  });
+
+  it('fails closed when the requested object has moved out of its expected page', async () => {
+    const rows = ['a', 'b', 'c'].map(fully_qualified_source_object_name => ({
+      fully_qualified_source_object_name, source_metadata: { fields: [{ name: 'id' }] },
+    }));
+    mocks.rpc.mockResolvedValueOnce({ data: rows, error: null })
+      .mockResolvedValueOnce({ data: [], error: null })
+      .mockResolvedValueOnce({ data: [rows[2]], error: null });
+    const inputs = [
+      { fully_qualified_name: 'a', selected: true },
+      { fully_qualified_name: 'b', selected: true, fields: [{ name: 'id', selected: true }] },
+    ];
+    await expect(select(inputs)).rejects.toThrow('Cannot verify fields for b');
+    expect(mocks.rpc).not.toHaveBeenCalledWith('save_pipeline_metadata_mappings', expect.anything());
+  });
+
   it.each([false, true])('rechecks a supplied selection before reserving or creating (MCP=%s)', async viaMcp => {
     fs.writeFileSync(objectsPath, JSON.stringify([{ ...blocked, deleted: false, skipped_reason: null }]));
     await expect(run('create', {}, viaMcp)).rejects.toThrow('public.blocked');
@@ -255,7 +318,8 @@ describe('pipeline object availability at save time', () => {
       p_mappings: [valid, removed],
     }));
     mocks.rpc.mockClear();
-    await select([{ ...removed, selected: false }]);
+    const deselected = [{ ...removed, selected: false, fields: [{ name: 'stale', selected: false }] }];
+    await select(deselected);
     expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['save_pipeline_metadata_mappings']);
   });
 });
