@@ -97,6 +97,11 @@ it('keeps the imported ANSI column binding during unrelated edits', () => {
   };
   const edited = { ...structuredClone(original), description: 'Sales summary' };
   expect(reviewedDefinition(edited, original, target.datasource)).toEqual(edited);
+  edited.datasets[0].fields[0].expression = {
+    nonportable_dialects: [{ expression: 'o_orderkey', dialect: 'ANSI_SQL' }],
+    sql: 'o_orderkey',
+  };
+  expect(reviewedDefinition(edited, original, target.datasource)).toEqual(edited);
   edited.datasets[0].fields[0].expression.nonportable_dialects = [];
   expect(() => reviewedDefinition(edited, original, target.datasource)).toThrow(
     'Conflicting expression dialects',

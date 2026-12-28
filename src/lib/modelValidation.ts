@@ -130,7 +130,11 @@ export function reviewedDefinition(doc: Definition, original: Definition, dataso
       if (!keys.includes(name) && !(previous && Object.hasOwn(previous, name))) throw new Error('Unknown property “' + name + '”.');
     }
   };
-  // Only the server-side interchange preview may introduce column bindings.
+  // YAML mapping order is immaterial, including inside dialect entries.
+  const binding = (expr: Dataset['fields'][number]['expression']) => JSON.stringify(expr, (_, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+      : value);
   // Existing direct bindings may carry the same ANSI expression on ordinary edits.
   const validateExpression = (expr: NonNullable<Dataset['fields'][number]['expression']>) => {
     allowed(expr, ['sql', 'nonportable_dialects']);
@@ -155,7 +159,7 @@ export function reviewedDefinition(doc: Definition, original: Definition, dataso
       allowed(f, ['name', 'description', 'canonical_type', 'precision', 'scale', 'dimension', 'exclude_samples',
         ...(mode === 'ossie-preview' ? ['expression'] : [])], prev);
       if (f.expression !== undefined) validateExpression(f.expression);
-      if (mode !== 'ossie-preview' && JSON.stringify(prev?.expression) !== JSON.stringify(f.expression))
+      if (mode !== 'ossie-preview' && binding(prev?.expression) !== binding(f.expression))
         throw new Error('Keep the field binding unchanged on ' + f.name + '.');
       if (prev?.exclude_samples && !f.exclude_samples) throw new Error('Keep sample exclusion on ' + f.name + '.');
       if (f.exclude_samples !== undefined && typeof f.exclude_samples !== 'boolean') throw new Error('Sample exclusion must be true or false.');
