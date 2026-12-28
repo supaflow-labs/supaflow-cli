@@ -167,6 +167,7 @@ describe('readSchemaMappingFile', () => {
         { name: 'id', selected: true, primary_key: true, activation_target_field: 'Id' },
         { name: 'account', selected: true, activation_target_field: ['AccountId', 'ContactId'],
           activation_lookup: [{ reference_to: ['Account'], relationship_name: 'Account' }, null] },
+        { name: 'notes', selected: true, primary_key: null, cursor_field: null },
         { name: ' email ', selected: false, deleted: true },
       ] },
     }, { withFields: true });
