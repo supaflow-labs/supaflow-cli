@@ -47,7 +47,7 @@ describe('supaflow mcp stdio', () => {
     expect(result.stdout).toBe('');
   });
 
-  it.each([['owner',106],['editor',104],['viewer',97]] as const)(
+  it.each([['owner',107],['editor',104],['viewer',97]] as const)(
     'lists authorized %s tools with hosted destructive hints and local agent exceptions over JSON-RPC', async (role,count) => {
     const child = spawn(process.execPath, [DIST, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, SUPAFLOW_CLI_ENTRY: STUB, SUPAFLOW_TEST_MODEL_ROLE: role } });
     const out = collect(child.stdout);
@@ -67,6 +67,7 @@ describe('supaflow mcp stdio', () => {
     expect(names.includes('models_save_draft')).toBe(role !== 'viewer');
     expect(names.includes('models_validate')).toBe(role === 'owner');
     expect(names.includes('models_publish')).toBe(role === 'owner');
+    expect(names.includes('models_publish_to_warehouse')).toBe(role === 'owner');
     // The hosted route test reads this same fixture. Agent lifecycle is local only.
     const destructive = new Set([...hostedDestructive.filter(n => !n.startsWith('models_') || names.includes(n)), 'agent_remove', 'agent_upgrade']);
     expect(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort()).toEqual(
@@ -712,11 +713,12 @@ describe('stdio MCP input boundary', () => {
     const decisions = [{path:['primary_key','s','t'],decision:'pending'}];
     const {tools} = await client.listTools();
     const models = tools.filter(t=>t.name.startsWith('models_'));
-    expect(models).toHaveLength(9);
+    expect(models).toHaveLength(10);
     for (const {name,inputSchema} of models) {
       const required = name === 'models_list' ? [] : ['datasource','model'];
       if (name === 'models_save_draft') required.push('approval','confirm');
       if (name === 'models_revert_draft') required.push('action');
+      if (name === 'models_publish_to_warehouse') required.push('schema');
       expect([...(inputSchema.required ?? [])].sort(),name).toEqual(required.sort());
       if (name === 'models_save_draft' || name === 'models_prepare_draft')
         expect(inputSchema.properties).toMatchObject({ changes:{default:[]}, decisions:{default:[]} });
@@ -732,6 +734,9 @@ describe('stdio MCP input boundary', () => {
       ['models_prepare_draft',{...target, decisions}],
       ['models_save_draft',{...target, changes,confirm:true,approval:'a'.repeat(64)}],
       ['models_validate',target],
+      ['models_publish_to_warehouse',{...target,schema:'analytics'}],
+      ['models_publish_to_warehouse',{...target,schema:'analytics',job_id:project_id}],
+      ['models_publish_to_warehouse',{...target,schema:'analytics',job_id:project_id,confirm:true,approval:'b'.repeat(64)}],
     ] as const) {
       const reply=await client.callTool({name,arguments:args});
       expect(reply.isError,name).not.toBe(true);

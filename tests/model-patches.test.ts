@@ -142,3 +142,34 @@ it('reports a missing Ossie file before calling the server', async () => {
     .rejects.toMatchObject({ code: 'NOT_FOUND', message: expect.stringMatching(/Ossie file not found/i) });
   expect(rpc).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['DB.SALES', 'Enter only the schema name, such as SALES, without the database.'],
+  [
+    'SALES',
+    "This model can't create warehouse views. Use a live Snowflake or Databricks model. If its source tables were recreated, refresh the Catalog and publish the model again.",
+  ],
+])('explains warehouse preview errors for %s in the CLI', async (schema, message) => {
+  rpc.mockClear();
+  rpc.mockResolvedValueOnce({ data: { editor: true, owner: true, actor: 'reviewer' } });
+  rpc.mockResolvedValueOnce({ data: { models: [{ publication_id: 'live' }] } });
+  if (schema === 'SALES') {
+    rpc.mockResolvedValueOnce({ error: { message: 'Publication changed. Preview again.' } });
+  }
+  const program = new Command().exitOverride();
+  registerMetricCommands(program);
+  const args = [
+    'models',
+    'publish-to-warehouse',
+    '--datasource',
+    target.datasource,
+    '--model',
+    target.model,
+    '--schema',
+    schema,
+  ];
+  await expect(program.parseAsync(args, { from: 'user' })).rejects.toThrow(message);
+  expect(rpc.mock.calls.filter(([method]) => method === 'native_publication_preview')).toHaveLength(
+    schema === 'SALES' ? 1 : 0,
+  );
+});

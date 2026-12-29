@@ -14,6 +14,7 @@
   "jobs_cancel",
   "models_archive",
   "models_publish",
+  "models_publish_to_warehouse",
   "models_revert_draft",
   "models_save_draft",
   "pipelines_delete",
