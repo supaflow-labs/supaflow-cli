@@ -803,6 +803,7 @@ type WarehouseRequest = z.infer<typeof modelTools.models_publish_to_warehouse.in
 type WarehouseJob = {
   job_command: 'preview_native_views' | 'publish_native_views';
   job_status: string;
+  status_message: string | null;
   job_parameters: { model: string; schema: string; revision: string };
   job_response: {
     digest?: string; revision?: string; schema?: string;
@@ -824,7 +825,7 @@ export async function warehousePublication(
   const target = { datasource, model, schema };
   const load = async (id: string) => {
     const { data, error } = await client.from('jobs')
-      .select('job_command,job_status,job_parameters,job_response')
+      .select('job_command,job_status,status_message,job_parameters,job_response')
       .eq('workspace_id', workspace).eq('reference_id', datasource).eq('id', id)
       .eq('job_type', 'datasource_maintenance').in('job_command', ['preview_native_views', 'publish_native_views'])
       .maybeSingle<WarehouseJob>();
@@ -886,6 +887,8 @@ export async function warehousePublication(
     const result = { ...context, status, operation: preview ? 'preview' : 'create',
       revision: job.job_parameters.revision, views: report?.views ?? [], skipped: report?.skipped ?? {} };
     if (active) return { ...result, next: 'Poll this job_id without confirm or approval. Do not resubmit.' };
+    if (!result.views.length && ['failed', 'cancelled', 'timed_out', 'skipped'].includes(status) && job.status_message?.trim())
+      return { ...result, message: job.status_message };
     if (!preview || status !== 'completed') return result;
     if (publication !== job.job_parameters.revision) throw new Error('REVIEW_CHANGED');
     const token = code(id, job);
