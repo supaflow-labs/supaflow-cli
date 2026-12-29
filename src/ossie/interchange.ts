@@ -1,6 +1,6 @@
 // Generated from supaflow-app by sync-metrics.mjs.
 import { sampleWarnings } from './sampleWarnings.js';
-import { physicalColumn } from './fieldBinding.js';
+import { isReservedColumn, physicalColumn } from './fieldBinding.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import { parseDocument, stringify, visit } from 'yaml';
 import type { Dataset, Definition, Field } from '../lib/modelValidation.js';
@@ -270,7 +270,7 @@ function convert(doc: Document, context: Context) {
       if (
         !actual ||
         !/^[A-Za-z_][A-Za-z_0-9]*$/.test(f.name) ||
-        /^_supa_(synced|deleted|index|id|job_id)$/i.test(actual)
+        isReservedColumn(actual)
       ) {
         errors.push(key + '.expression');
         unsupported.add(ref);

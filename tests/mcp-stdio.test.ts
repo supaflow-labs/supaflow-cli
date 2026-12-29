@@ -735,6 +735,7 @@ describe('stdio MCP input boundary', () => {
       ['models_save_draft',{...target, changes,confirm:true,approval:'a'.repeat(64)}],
       ['models_validate',target],
       ['models_publish_to_warehouse',{...target,schema:'analytics'}],
+      ['models_publish_to_warehouse',{...target,schema:'analytics',check_status:true}],
       ['models_publish_to_warehouse',{...target,schema:'analytics',job_id:project_id}],
       ['models_publish_to_warehouse',{...target,schema:'analytics',job_id:project_id,confirm:true,approval:'b'.repeat(64)}],
     ] as const) {

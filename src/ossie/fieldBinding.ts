@@ -1,7 +1,17 @@
 // Generated from supaflow-app by sync-metrics.mjs.
 import type { Dataset, Field } from '../lib/modelValidation.js';
+import type { FieldMetadata } from '../types/backendTypes.js';
 
 const identifier = /^(?:([a-zA-Z_][a-zA-Z0-9_]*)|"([a-zA-Z_][a-zA-Z0-9_]*)")$/;
+
+// Match SupaflowInternalNames.isSystemColumn. Sources can manage ordinary copied fields too.
+export function isReservedColumn(name: string) {
+  return /^_supa_(synced|deleted|index|id|job_id)$/i.test(name);
+}
+
+export function availableModelColumn(field: FieldMetadata) {
+  return !field.deleted && !field.skipped && !isReservedColumn(field.name);
+}
 
 // Direct identifiers only. An invalid expression must never fall back to an alias.
 export function physicalColumn(field: Field) {
