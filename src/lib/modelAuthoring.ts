@@ -159,11 +159,18 @@ export const modelTools = {
     { ...target, mode: z.enum(['missing', 'all', 'poll']).default('missing'), ...confirm },
   ),
   models_publish: spec(
-    'Publish a checked draft',
-    'Review the exact diff, dependencies, warnings and check coverage. Show any sensitive breakdown and filter warnings to the owner before approval. Validation never authorizes publication.' +
+    'Publish a checked draft in Supaflow',
+    'Publish in Supaflow only. This never creates warehouse views. Review the exact diff, dependencies, warnings and check coverage. Show any sensitive breakdown and filter warnings to the owner before approval. Validation never authorizes publication.' +
       review,
     false,
     { ...target, ...confirm },
+    true,
+  ),
+  models_publish_to_warehouse: spec(
+    'Create warehouse views from a live Supaflow model',
+    'Owner only. Use only for an explicit request to create Snowflake or Databricks views, never for ordinary Supaflow publication. Supply datasource, model and schema to queue a preview. Poll either job by adding job_id only. Show views, metrics, omissions and lookup warnings. After separate explicit user confirmation from the owner, repeat the target with the preview job_id, approval and confirm=true. Report each view. Never resubmit automatically.',
+    false,
+    { ...target, schema: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,254}$/), job_id: z.uuid().optional(), ...confirm },
     true,
   ),
 };
@@ -245,7 +252,7 @@ export function canAuthor(tool: ModelTool, access?: Partial<ModelAccess>) {
     !!access?.editor &&
     (tool === 'models_validate'
       ? !!access.validate && !!access.owner
-      : tool !== 'models_publish' || !!access.owner)
+      : (tool !== 'models_publish' && tool !== 'models_publish_to_warehouse') || !!access.owner)
   );
 }
 // Only adapter-generated item paths may exceed the ordinary backend error limit.
@@ -264,6 +271,7 @@ class UnknownReviewTableError extends Error {
 export function modelError(error: unknown) {
   if (error instanceof UnknownReviewTableError || error instanceof OssieItemError) return error.message;
   const message = error instanceof Error ? error.message : '';
+  if (Object.hasOwn(warehouseErrors, message)) return warehouseErrors[message as keyof typeof warehouseErrors];
   if (message.startsWith('INVALID_DEFINITION. ')) return message.slice(0, 400);
   if (message === 'OSSIE_SAVE_FAILED')
     return 'Ossie draft save failed. Check the current draft, then preview and try again.';
@@ -782,6 +790,105 @@ export async function importModel(
   }
 }
 
+const warehouseErrors = {
+  PUBLICATION_REQUIRED: 'Choose a live Snowflake or Databricks publication. A saved draft cannot create warehouse views.',
+  PREVIEW_REQUIRED: 'Confirm with the completed preview job_id and approval for this target.',
+  WAREHOUSE_JOB_UNKNOWN: 'Submission could not be verified. Check the job history before taking further action. Do not resubmit.',
+  WAREHOUSE_JOB_UNAVAILABLE: 'Check the workspace, destination, model, schema and job_id. Do not submit a new job to check progress.',
+  WAREHOUSE_JOB_LIMIT: 'No job was submitted. Check the workspace job allowance.',
+};
+
+type WarehouseRequest = z.infer<typeof modelTools.models_publish_to_warehouse.inputSchema>;
+type WarehouseJob = {
+  job_command: 'preview_native_views' | 'publish_native_views';
+  job_status: string;
+  job_parameters: { model: string; schema: string; revision: string };
+  job_response: {
+    digest?: string; revision?: string; schema?: string;
+    skipped?: Record<string, string>;
+    views?: Array<{ name: string; metrics?: string[]; warning?: string; status?: string; reason?: string }>;
+  } | null;
+};
+
+// Polling only reads the submitted job, including partial results after a failure.
+// A draft may coexist with the publication and is never part of this approval.
+export async function warehousePublication(
+  client: DynamicSupabaseClient, workspace: string, actor: string,
+  input: WarehouseRequest, publication: string | null,
+): Promise<Record<string, unknown>> {
+  const { datasource, model, schema, job_id, confirm, approval } = input;
+  if (confirm ? !job_id || !approval : approval !== undefined) throw new Error('PREVIEW_REQUIRED');
+  const target = { datasource, model, schema };
+  const load = async (id: string) => {
+    const { data, error } = await client.from('jobs')
+      .select('job_command,job_status,job_parameters,job_response')
+      .eq('workspace_id', workspace).eq('reference_id', datasource).eq('id', id)
+      .eq('job_type', 'datasource_maintenance').in('job_command', ['preview_native_views', 'publish_native_views'])
+      .maybeSingle<WarehouseJob>();
+    if (error) throw new Error('WAREHOUSE_JOB_UNAVAILABLE');
+    if (!data || data.job_parameters.model !== model || data.job_parameters.schema !== schema)
+      throw new Error('WAREHOUSE_JOB_UNAVAILABLE');
+    return data;
+  };
+  const code = (id: string, job: WarehouseJob) => {
+    const report = job.job_response;
+    if (job.job_command !== 'preview_native_views' || job.job_status !== 'completed' ||
+        !report?.digest || !report.views?.length || !publication ||
+        report.revision !== publication || job.job_parameters.revision !== publication) return;
+    return createHash('sha256').update(canonical([actor, workspace, target, id, publication, report.digest])).digest('hex');
+  };
+  async function submit() {
+    if (!publication) throw new Error('PUBLICATION_REQUIRED');
+    let digest: string | undefined;
+    if (confirm && job_id) {
+      const preview = await load(job_id);
+      if (code(job_id, preview) !== approval) throw new Error('REVIEW_CHANGED');
+      digest = preview.job_response?.digest;
+    }
+    try {
+      const id = confirm
+        ? await rpc<string>(client, 'request_native_publication', { p_preview_job_id: job_id, p_digest: digest })
+        : await rpc<string>(client, 'native_publication_preview', {
+            p_workspace_id: workspace, p_datasource_id: datasource, p_model: model, p_schema: schema,
+          });
+      if (!id) throw new Error('WAREHOUSE_JOB_LIMIT');
+      return id;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (/^(Publication changed|Preview unavailable or changed)\. Preview again\.$/.test(message))
+        throw new Error('REVIEW_CHANGED');
+      if (['ACCESS_DENIED', 'WAREHOUSE_JOB_LIMIT', 'INVALID_REQUEST'].includes(message)) throw error;
+      throw new Error('WAREHOUSE_JOB_UNKNOWN');
+    }
+  }
+  const id = job_id && !confirm ? job_id : await submit();
+  const context = { ...target, job_id: id };
+  const until = Date.now() + 15000;
+  for (;;) {
+    let job: WarehouseJob;
+    try {
+      job = await load(id);
+    } catch (error) {
+      if (job_id && !confirm) throw error;
+      return { ...context, status: 'unknown', next: 'Poll this job_id without confirm or approval. Do not resubmit.' };
+    }
+    const { job_status: status, job_response: report } = job;
+    const preview = job.job_command === 'preview_native_views';
+    const active = ['queued', 'picked', 'running'].includes(status);
+    if (active && Date.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      continue;
+    }
+    const result = { ...context, status, operation: preview ? 'preview' : 'create',
+      revision: job.job_parameters.revision, views: report?.views ?? [], skipped: report?.skipped ?? {} };
+    if (active) return { ...result, next: 'Poll this job_id without confirm or approval. Do not resubmit.' };
+    if (!preview || status !== 'completed') return result;
+    if (publication !== job.job_parameters.revision) throw new Error('REVIEW_CHANGED');
+    const token = code(id, job);
+    return { ...result, target_schema: report?.schema, ...(token && { approval: token }) };
+  }
+}
+
 export async function runModelTool(
   client: DynamicSupabaseClient,
   workspace: string,
@@ -817,6 +924,9 @@ export async function runModelTool(
     ...addressed,
     p_archived: tool === 'models_restore',
   });
+  if (tool === 'models_publish_to_warehouse')
+    return warehousePublication(client, workspace, access.actor, modelTools.models_publish_to_warehouse.inputSchema.parse(a),
+      header?.publication_id ?? null);
   const headId = header?.draft_id ?? header?.publication_id ?? null;
   const expected = { ...addressed, p_expected_revision_id: headId };
   const link =
