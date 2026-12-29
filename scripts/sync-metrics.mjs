@@ -49,7 +49,7 @@ const ossie = {
     .replaceAll("from './interchange'", "from './interchange.js'")
     .replace("from './catalog'", "from './catalog.js'")])),
   'sampleWarnings.ts': app('components/catalog/sampleWarnings.ts').replace('./review', '../lib/modelValidation.js'),
-  'fieldBinding.ts': app('components/catalog/fieldBinding.ts').replace('./review', '../lib/modelValidation.js'),
+  'fieldBinding.ts': app('components/catalog/fieldBinding.ts').replace('./review', '../lib/modelValidation.js').replace('@/types/backend/backendTypes', '../types/backendTypes.js'),
   'ossie-schema.json': app('lib/ossie/ossie-schema.json'),
   LICENSE: app('lib/ossie/LICENSE'),
   NOTICE: app('lib/ossie/NOTICE'),
