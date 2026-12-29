@@ -167,10 +167,10 @@ export const modelTools = {
     true,
   ),
   models_publish_to_warehouse: spec(
-    'Check or create warehouse views from a live Supaflow model',
-    'Owner only. Supply datasource, model and schema. Use check_status=true for a read-only Snowflake or Databricks comparison. Report each status, unreadable view and added or retired output. For explicit creation requests only, omit check_status to preview. Poll any job by adding job_id only. Show views, metrics, exact descriptions, omissions and lookup warnings. After separate explicit user confirmation from the owner, repeat the target with the preview job_id, approval and confirm=true. Report each view. Never resubmit automatically.',
+    'Check, create or update warehouse views from a live Supaflow model',
+    'Owner only. Supply datasource, model and schema. Use check_status=true for a read-only Snowflake or Databricks comparison. Show each status and per-view changes. Only after explicit owner approval of the listed behind views, omit check_status and send update=true, confirm=true, job_id and approval from that check. Never update other views. For explicit creation requests only, omit check_status to preview. Poll any job by adding job_id only. Show views, metrics, exact descriptions, omissions and lookup warnings. After separate explicit user confirmation from the owner, repeat the target with the preview job_id, approval and confirm=true. Report each view. Never resubmit automatically.',
     false,
-    { ...target, schema: z.string().describe('Schema name only, such as SALES, without a database prefix.'), check_status: z.boolean().optional(), job_id: z.uuid().optional(), ...confirm },
+    { ...target, schema: z.string().describe('Schema name only, such as SALES, without a database prefix.'), check_status: z.boolean().optional(), update: z.boolean().optional(), job_id: z.uuid().optional(), ...confirm },
     true,
   ),
 };
@@ -791,8 +791,9 @@ export async function importModel(
 }
 
 const warehouseErrors = {
-  PUBLICATION_REQUIRED: "This model can't check or create warehouse views. Use a live Snowflake or Databricks model. If its source tables were recreated, refresh the Catalog and publish the model again.",
+  PUBLICATION_REQUIRED: "This model can't check, create or update warehouse views. Use a live Snowflake or Databricks model. If its source tables were recreated, refresh the Catalog and publish the model again.",
   INVALID_WAREHOUSE_SCHEMA: 'Enter only the schema name, such as SALES, without the database.',
+  UPDATE_REVIEW_REQUIRED: 'Run check_status first. Review the changes, then send update=true, confirm=true, job_id and approval without check_status.',
   STATUS_WITH_APPROVAL: "check_status can't be combined with confirm or approval.",
   PREVIEW_REQUIRED: 'Confirm with the completed preview job_id and approval for this target.',
   WAREHOUSE_JOB_UNKNOWN: 'Submission could not be verified. Check the job history before taking further action. Do not resubmit.',
@@ -802,14 +803,14 @@ const warehouseErrors = {
 
 type WarehouseRequest = z.infer<typeof modelTools.models_publish_to_warehouse.inputSchema>;
 type WarehouseJob = {
-  job_command: 'preview_native_views' | 'publish_native_views' | 'check_native_views';
+  job_command: 'preview_native_views' | 'publish_native_views' | 'check_native_views' | 'update_native_views';
   job_status: string;
   status_message: string | null;
   job_parameters: { model: string; schema: string; revision: string };
   job_response: {
-    digest?: string; revision?: string; schema?: string; baseline_version?: number;
+    digest?: string; revision?: string; schema?: string;
     skipped?: Record<string, string>;
-    views?: Array<{ name: string; metrics?: string[]; descriptions?: Record<string, string>; change?: string; warning?: string; status?: string; reason?: string }>;
+    views?: Array<{ name: string; metrics?: string[]; descriptions?: Record<string, string>; change?: string; changes?: string[]; warning?: string; status?: string; reason?: string }>;
   } | null;
 };
 
@@ -819,8 +820,9 @@ export async function warehousePublication(
   client: DynamicSupabaseClient, workspace: string, actor: string,
   input: WarehouseRequest, publication: string | null,
 ): Promise<Record<string, unknown>> {
-  const { datasource, model, schema, job_id, confirm, approval, check_status } = input;
+  const { datasource, model, schema, job_id, confirm, approval, check_status, update } = input;
   if (check_status && (confirm || approval)) throw new Error('STATUS_WITH_APPROVAL');
+  if (update && (!confirm || !approval || !job_id || check_status)) throw new Error('UPDATE_REVIEW_REQUIRED');
   // Validate here so both MCP transports and the CLI return the same actionable error.
   if (!/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(schema)) throw new Error('INVALID_WAREHOUSE_SCHEMA');
   if (confirm ? !job_id || !approval : approval !== undefined) throw new Error('PREVIEW_REQUIRED');
@@ -829,7 +831,7 @@ export async function warehousePublication(
     const { data, error } = await client.from('jobs')
       .select('job_command,job_status,status_message,job_parameters,job_response')
       .eq('workspace_id', workspace).eq('reference_id', datasource).eq('id', id)
-      .eq('job_type', 'datasource_maintenance').in('job_command', ['preview_native_views', 'publish_native_views', 'check_native_views'])
+      .eq('job_type', 'datasource_maintenance').in('job_command', ['preview_native_views', 'publish_native_views', 'check_native_views', 'update_native_views'])
       .maybeSingle<WarehouseJob>();
     if (error) throw new Error('WAREHOUSE_JOB_UNAVAILABLE');
     if (!data || (check_status && data.job_command !== 'check_native_views') || data.job_parameters.model !== model || data.job_parameters.schema !== schema)
@@ -838,7 +840,12 @@ export async function warehousePublication(
   };
   const code = (id: string, job: WarehouseJob) => {
     const report = job.job_response;
-    if (job.job_command !== 'preview_native_views' || job.job_status !== 'completed' ||
+    const checking = job.job_command === 'check_native_views';
+    if (checking) {
+      const behind = report?.views?.filter(v => v.status === 'behind Supaflow');
+      if (!behind?.length || !behind.every(v => v.changes?.length)) return;
+    } else if (job.job_command !== 'preview_native_views') return;
+    if (job.job_status !== 'completed' ||
         !report?.digest || !report.views?.length || !publication ||
         report.revision !== publication || job.job_parameters.revision !== publication) return;
     return createHash('sha256').update(canonical([actor, workspace, target, id, publication, report.digest])).digest('hex');
@@ -848,12 +855,14 @@ export async function warehousePublication(
     let digest: string | undefined;
     if (confirm && job_id) {
       const preview = await load(job_id);
+      if (preview.job_command !== (update ? 'check_native_views' : 'preview_native_views'))
+        throw new Error(update || preview.job_command === 'check_native_views' ? 'UPDATE_REVIEW_REQUIRED' : 'REVIEW_CHANGED');
       if (code(job_id, preview) !== approval) throw new Error('REVIEW_CHANGED');
       digest = preview.job_response?.digest;
     }
     try {
       const id = confirm
-        ? await rpc<string>(client, 'request_native_publication', { p_preview_job_id: job_id, p_digest: digest })
+        ? await rpc<string>(client, update ? 'request_native_update' : 'request_native_publication', { p_preview_job_id: job_id, p_digest: digest })
         : await rpc<string>(client, check_status ? 'check_native_views' : 'native_publication_preview', {
             p_workspace_id: workspace, p_datasource_id: datasource, p_model: model, p_schema: schema,
           });
@@ -887,13 +896,13 @@ export async function warehousePublication(
       continue;
     }
     const checking = job.job_command === 'check_native_views';
-    const result = { ...context, status, operation: checking ? 'status' : preview ? 'preview' : 'create',
-      ...(checking && { baseline_version: report?.baseline_version, target_schema: report?.schema }),
+    const result = { ...context, status, operation: checking ? 'status' : preview ? 'preview' : job.job_command === 'update_native_views' ? 'update' : 'create',
+      ...(checking && { target_schema: report?.schema }),
       revision: job.job_parameters.revision, views: report?.views ?? [], skipped: report?.skipped ?? {} };
     if (active) return { ...result, next: 'Poll this job_id without confirm or approval. Do not resubmit.' };
     if (!result.views.length && ['failed', 'cancelled', 'timed_out', 'skipped'].includes(status) && job.status_message?.trim())
       return { ...result, message: job.status_message };
-    if (!preview || status !== 'completed') return result;
+    if ((!preview && !checking) || status !== 'completed') return result;
     if (publication !== job.job_parameters.revision) throw new Error('REVIEW_CHANGED');
     const token = code(id, job);
     return { ...result, target_schema: report?.schema, ...(token && { approval: token }) };
