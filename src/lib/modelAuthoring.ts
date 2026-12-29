@@ -793,6 +793,7 @@ export async function importModel(
 const warehouseErrors = {
   PUBLICATION_REQUIRED: "This model can't check or create warehouse views. Use a live Snowflake or Databricks model. If its source tables were recreated, refresh the Catalog and publish the model again.",
   INVALID_WAREHOUSE_SCHEMA: 'Enter only the schema name, such as SALES, without the database.',
+  STATUS_WITH_APPROVAL: "check_status can't be combined with confirm or approval.",
   PREVIEW_REQUIRED: 'Confirm with the completed preview job_id and approval for this target.',
   WAREHOUSE_JOB_UNKNOWN: 'Submission could not be verified. Check the job history before taking further action. Do not resubmit.',
   WAREHOUSE_JOB_UNAVAILABLE: 'Check the workspace, destination, model, schema and job_id. Do not submit a new job to check progress.',
@@ -819,7 +820,7 @@ export async function warehousePublication(
   input: WarehouseRequest, publication: string | null,
 ): Promise<Record<string, unknown>> {
   const { datasource, model, schema, job_id, confirm, approval, check_status } = input;
-  if (check_status && (confirm || approval)) throw new Error('INVALID_REQUEST');
+  if (check_status && (confirm || approval)) throw new Error('STATUS_WITH_APPROVAL');
   // Validate here so both MCP transports and the CLI return the same actionable error.
   if (!/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(schema)) throw new Error('INVALID_WAREHOUSE_SCHEMA');
   if (confirm ? !job_id || !approval : approval !== undefined) throw new Error('PREVIEW_REQUIRED');

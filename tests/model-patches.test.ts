@@ -186,3 +186,18 @@ it('routes --check-status to the read-only warehouse job', async () => {
     .rejects.toThrow('No job was submitted');
   expect(rpc.mock.calls.map(([method]) => method)).toEqual(['model_authoring_access', 'editable_models', 'check_native_views']);
 });
+
+it.each([['--confirm'], ['--approval', 'a'.repeat(64)]])(
+  'explains why --check-status cannot be used with %s',
+  async (flag, value) => {
+    rpc.mockClear();
+    rpc.mockResolvedValueOnce({ data: { editor: true, owner: true, actor: 'reviewer' } })
+      .mockResolvedValueOnce({ data: { models: [{ publication_id: 'live' }] } });
+    const program = new Command().exitOverride();
+    registerMetricCommands(program);
+    await expect(program.parseAsync(['models', 'publish-to-warehouse', '--datasource', target.datasource,
+      '--model', target.model, '--schema', 'analytics', '--check-status', flag, ...(value ? [value] : [])],
+    { from: 'user' })).rejects.toThrow("check_status can't be combined with confirm or approval.");
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(['model_authoring_access', 'editable_models']);
+  },
+);
