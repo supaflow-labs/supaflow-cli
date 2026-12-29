@@ -30,7 +30,7 @@ export function registerMetricCommands(program: Command) {
         command.option('--ossie-file <path>', 'Import a complete Ossie YAML file instead of edits');
         continue;
       }
-      const flag = '--' + field.replaceAll('_', '-') + (['archived', 'confirm'].includes(field) ? '' : ' <value>');
+      const flag = '--' + field.replaceAll('_', '-') + (['archived', 'confirm', 'check_status'].includes(field) ? '' : ' <value>');
       command.option(
         flag,
         ['dimensions', 'order_by', 'filters', 'changes', 'decisions', 'names', 'reviewed_catalog_ids'].includes(
