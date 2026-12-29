@@ -170,7 +170,7 @@ export const modelTools = {
     'Create warehouse views from a live Supaflow model',
     'Owner only. Use only for an explicit request to create Snowflake or Databricks views, never for ordinary Supaflow publication. Supply datasource, model and schema to queue a preview. Poll either job by adding job_id only. Show views, metrics, omissions and lookup warnings. After separate explicit user confirmation from the owner, repeat the target with the preview job_id, approval and confirm=true. Report each view. Never resubmit automatically.',
     false,
-    { ...target, schema: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,254}$/), job_id: z.uuid().optional(), ...confirm },
+    { ...target, schema: z.string().describe('Schema name only, such as SALES, without a database prefix.'), job_id: z.uuid().optional(), ...confirm },
     true,
   ),
 };
@@ -791,7 +791,8 @@ export async function importModel(
 }
 
 const warehouseErrors = {
-  PUBLICATION_REQUIRED: 'Choose a live Snowflake or Databricks publication. A saved draft cannot create warehouse views.',
+  PUBLICATION_REQUIRED: "This model can't create warehouse views. Use a live Snowflake or Databricks model. If its source tables were recreated, refresh the Catalog and publish the model again.",
+  INVALID_WAREHOUSE_SCHEMA: 'Enter only the schema name, such as SALES, without the database.',
   PREVIEW_REQUIRED: 'Confirm with the completed preview job_id and approval for this target.',
   WAREHOUSE_JOB_UNKNOWN: 'Submission could not be verified. Check the job history before taking further action. Do not resubmit.',
   WAREHOUSE_JOB_UNAVAILABLE: 'Check the workspace, destination, model, schema and job_id. Do not submit a new job to check progress.',
@@ -817,6 +818,8 @@ export async function warehousePublication(
   input: WarehouseRequest, publication: string | null,
 ): Promise<Record<string, unknown>> {
   const { datasource, model, schema, job_id, confirm, approval } = input;
+  // Validate here so both MCP transports and the CLI return the same actionable error.
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(schema)) throw new Error('INVALID_WAREHOUSE_SCHEMA');
   if (confirm ? !job_id || !approval : approval !== undefined) throw new Error('PREVIEW_REQUIRED');
   const target = { datasource, model, schema };
   const load = async (id: string) => {
@@ -855,6 +858,7 @@ export async function warehousePublication(
       return id;
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
+      if (!confirm && message === 'Publication changed. Preview again.') throw new Error('PUBLICATION_REQUIRED');
       if (/^(Publication changed|Preview unavailable or changed)\. Preview again\.$/.test(message))
         throw new Error('REVIEW_CHANGED');
       if (['ACCESS_DENIED', 'WAREHOUSE_JOB_LIMIT', 'INVALID_REQUEST'].includes(message)) throw error;
