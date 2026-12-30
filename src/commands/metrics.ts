@@ -25,7 +25,7 @@ export function registerMetricCommands(program: Command) {
     const spec = tools[tool];
     const command = groups.get(group)!.command(action.join('-')).description(spec.description);
     if (tool === 'models_list') command.option('--capabilities', 'Show available authoring permissions');
-    for (const field of Object.keys(spec.inputSchema.shape)) {
+    for (const [field, schema] of Object.entries(spec.inputSchema.shape)) {
       if (field === 'ossie_yaml') {
         command.option('--ossie-file <path>', 'Import a complete Ossie YAML file instead of edits');
         continue;
@@ -37,7 +37,7 @@ export function registerMetricCommands(program: Command) {
           field,
         )
           ? 'JSON array'
-          : field,
+          : schema.description ?? field,
       );
     }
     command.option('--stdin', 'Read the complete JSON argument object from stdin').action(
@@ -90,7 +90,9 @@ export function registerMetricCommands(program: Command) {
             process.stdout.write(String(result.yaml));
             return;
           }
-          printOutput(formatGetJson(result));
+          // Local MCP forwards this text verbatim. Keep paged results within
+          // the same compact JSON budget used by the shared review handler.
+          printOutput(options.stdin && 'next_cursor' in result ? JSON.stringify(result) : formatGetJson(result));
         } catch (e) {
           if (e instanceof CliError) throw e;
           if (authoring) {

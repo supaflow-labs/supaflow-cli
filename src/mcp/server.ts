@@ -99,6 +99,7 @@ interface ToolSpec {
   readOnly?: boolean;
   write?: boolean;
   destructive?: boolean;
+  openWorld?: boolean;
   json?: boolean;
   timeoutMs?: number;
   stdinField?: string;
@@ -685,6 +686,7 @@ const datasourceShellHandoff = (action: 'create' | 'edit <identifier>') =>
 export const TOOLS: ToolSpec[] = [
   ...Object.entries(modelTools).map(([name, spec]): ToolSpec => ({
     name, description: spec.description, readOnly: spec.readOnly, write: !spec.readOnly,
+    openWorld: name === 'models_validate' || name === 'models_publish_to_warehouse',
     destructive: spec.destructive, timeoutMs: 90000,
     inputSchema: z.toJSONSchema(spec.inputSchema, { target: 'draft-7', io: 'input' }) as ToolSpec['inputSchema'],
     jsonStdin: true,
@@ -692,6 +694,8 @@ export const TOOLS: ToolSpec[] = [
   })),
   ...Object.entries(metricTools).map(([name, spec]): ToolSpec => ({
     name, description: spec.description, readOnly: spec.readOnly, write: !spec.readOnly,
+    // Exploratory SQL runs on managed Lake. A published metric can query an external warehouse.
+    openWorld: name === 'metric_query',
     inputSchema: z.toJSONSchema(spec.inputSchema, { target: 'draft-7' }) as ToolSpec['inputSchema'],
     jsonStdin: true,
     build: () => [...name.split('_'), '--stdin'],
@@ -2210,7 +2214,7 @@ export function listToolDefinitions() {
       readOnlyHint: !!t.readOnly,
       destructiveHint: !!t.destructive,
       idempotentHint: !!t.readOnly,
-      openWorldHint: true,
+      openWorldHint: t.openWorld ?? true,
     },
   }));
 }

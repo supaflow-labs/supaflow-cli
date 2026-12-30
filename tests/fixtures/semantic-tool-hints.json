@@ -1,0 +1,5 @@
+{
+  "reads": ["models_list", "models_get", "models_prepare_draft", "metrics_search", "metrics_describe", "query_results"],
+  "writes": ["models_save_draft", "models_revert_draft", "models_archive", "models_restore", "models_validate", "models_publish", "models_publish_to_warehouse", "metric_query", "query_execute"],
+  "external": ["models_validate", "models_publish_to_warehouse", "metric_query"]
+}

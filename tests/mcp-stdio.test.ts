@@ -711,6 +711,7 @@ describe('stdio MCP input boundary', () => {
     const target = {datasource:project_id, model:'sales'};
     const changes = [{section:'metrics',name:'count',patch:{description:'Count'}}];
     const decisions = [{path:['primary_key','s','t'],decision:'pending'}];
+    const preview_cursor = '10.' + 'a'.repeat(64);
     const {tools} = await client.listTools();
     const models = tools.filter(t=>t.name.startsWith('models_'));
     expect(models).toHaveLength(10);
@@ -722,7 +723,11 @@ describe('stdio MCP input boundary', () => {
       expect([...(inputSchema.required ?? [])].sort(),name).toEqual(required.sort());
       if (name === 'models_save_draft' || name === 'models_prepare_draft')
         expect(inputSchema.properties).toMatchObject({ changes:{default:[]}, decisions:{default:[]} });
-      if (name === 'models_validate') expect(inputSchema.properties).toMatchObject({mode:{default:'missing'}});
+      if (name === 'models_validate' || name === 'models_prepare_draft')
+        expect(inputSchema.properties).toMatchObject({preview_cursor: {type:'string'}});
+      if (name === 'models_validate')
+        expect(inputSchema.properties).toMatchObject({mode:{default:'missing'}, job_id:{format:'uuid'}});
+      if (name === 'models_save_draft') expect(inputSchema.properties).not.toHaveProperty('preview_cursor');
     }
     for (const [name,args] of [
       ['models_get',target],
@@ -731,9 +736,13 @@ describe('stdio MCP input boundary', () => {
       ['models_prepare_draft',{...target, ossie_yaml:'name: example'}],
       ['models_save_draft',{...target, ossie_yaml:'name: example',confirm:true,approval:'b'.repeat(64)}],
       ['models_prepare_draft',{...target, changes}],
+      ['models_prepare_draft',{...target, changes, preview_cursor}],
       ['models_prepare_draft',{...target, decisions}],
       ['models_save_draft',{...target, changes,confirm:true,approval:'a'.repeat(64)}],
       ['models_validate',target],
+      ['models_validate',{...target, mode:'all', preview_cursor}],
+      ['models_validate',{...target, mode:'poll', preview_cursor}],
+      ['models_validate',{...target, mode:'poll', job_id:project_id}],
       ['models_publish_to_warehouse',{...target,schema:'analytics'}],
       ['models_publish_to_warehouse',{...target,schema:'analytics',check_status:true}],
       ['models_publish_to_warehouse',{...target,schema:'analytics',job_id:project_id}],

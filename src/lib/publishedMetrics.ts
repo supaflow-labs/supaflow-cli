@@ -28,10 +28,33 @@ import { queryResults, submitQuery } from './query.api.js';
 const name = z.string().min(1);
 const rows = z.number().int().min(1).max(1000);
 const grain = z.enum(['day', 'week', 'month', 'quarter', 'year']);
-const scalar = z.union([z.string().min(1).max(128), z.int(), z.boolean()]);
 const dimension = z.union([name, z.strictObject({ field: name, grain })]);
-const filter = z.strictObject({ field: name, op: z.enum(['eq', 'in', 'gte', 'lt']),
-  value: z.union([scalar, z.array(scalar).min(1).max(100)]) });
+// Match validate_query_arguments before submitting a billable job. Only the
+// worker knows the field's physical type and whether timestamps need an offset.
+const text = z.string().min(1).refine(v => Array.from(v).length <= 128).meta({ maxLength: 128 });
+const distinct = (item: z.ZodString | z.ZodInt | z.ZodBoolean) =>
+  z.array(item).min(1).max(100).refine(values => new Set(values).size === values.length,
+    'Use distinct values in an in filter.').meta({ uniqueItems: true });
+const day = z.iso.date();
+const bound = z.string()
+  .regex(/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?$/)
+  .refine(v => !v.startsWith('0000') && day.safeParse(v.slice(0, 10)).success, 'Use a valid ISO date or timestamp.');
+const filter = z.discriminatedUnion('op', [
+  z.strictObject({ field: name, op: z.literal('eq'), value: z.union([text, z.int(), z.boolean()]) }),
+  z.strictObject({ field: name, op: z.literal('in'), value: z.union([distinct(text), distinct(z.int()), distinct(z.boolean())]) }),
+  z.strictObject({ field: name, op: z.enum(['gte', 'lt']), value: bound }),
+]);
+const filters = z.array(filter).refine(items => {
+  const seen = new Map<string, string>();
+  for (const { field, op } of items) {
+    const prior = seen.get(field);
+    if (!prior) seen.set(field, op);
+    else if ((prior === 'gte' && op === 'lt') || (prior === 'lt' && op === 'gte')) seen.set(field, 'range');
+    else return false;
+  }
+  return true;
+}, 'Only complementary gte and lt bounds can share a field.')
+  .describe('Use metrics_describe operators. Per field use eq with one value, in with 1–100 distinct values of one type, or one gte and/or one lt ISO date or timestamp bound.');
 const selection = { model: name, metric: name };
 export const metricTools = {
   metrics_search: {
@@ -48,7 +71,7 @@ export const metricTools = {
     title: 'Run a published metric', readOnly: false,
     description: 'Run a billable Supaflow metric query on its published destination. Pin the described revision. Use allowed fields and explicit UTC ranges (gte inclusive, lt exclusive). Poll query_results. On stale revision describe again and ask before rerunning. Never retry as SQL.',
     inputSchema: z.strictObject({ ...selection, revision: name.optional(), dimensions: z.array(dimension).optional(),
-      filters: z.array(filter).optional(), limit: rows.optional(),
+      filters: filters.optional(), limit: rows.optional(),
       order_by: z.array(z.strictObject({ field: name, direction: z.enum(['asc', 'desc']) })).optional() }),
   },
   query_execute: {
@@ -139,6 +162,7 @@ const advice: Record<string, string> = {
   DUPLICATE_LOOKUP_KEY: 'Ask an editor to remove duplicate lookup keys.',
   JOIN_TYPE_MISMATCH: 'Ask an editor to align the key types.',
   INVALID_BINDING: 'Check the approved bindings and metric expression with an editor.',
+  INVALID_FILTER: 'Check metrics_describe for allowed fields and operators. Use one scalar for eq, a distinct single-type list for in, or ISO dates or timestamps for gte and lt. Do not retry as SQL.',
   READ_ONLY_REQUIRED: 'Only a single read-only SELECT is supported.',
   QUERY_FAILED: 'The job failed. Review the query before any further action.',
   TEMPORARY_UPSTREAM_FAILURE: 'Status is unknown. Retry reads only. Never repeat a submission to check progress.',
@@ -147,7 +171,7 @@ export function queryFailure(error: unknown) {
   const message = String((error as Error)?.message ?? error);
   const code = message === 'Job admission denied' ? 'BILLING_BLOCKED' : message.split(':')[0];
   if (Object.hasOwn(advice, code)) return { code, message: advice[code] };
-  if (/^(INVALID_(REQUEST|FILTER|ORDER)|DIMENSION_NOT_ALLOWED|FILTER_NOT_ALLOWED|JOIN_NOT_ALLOWED|STALE_BINDING|RESULT_TOO_LARGE|UNSUPPORTED_RESULT_TYPE|TIMED_OUT|CANCELLED)$/.test(code))
+  if (/^(INVALID_(REQUEST|ORDER)|DIMENSION_NOT_ALLOWED|FILTER_NOT_ALLOWED|JOIN_NOT_ALLOWED|STALE_BINDING|RESULT_TOO_LARGE|UNSUPPORTED_RESULT_TYPE|TIMED_OUT|CANCELLED)$/.test(code))
     return { code, message: 'Review the published scope and request. Do not retry as SQL.' };
   return { code: 'TEMPORARY_UPSTREAM_FAILURE', message: advice.TEMPORARY_UPSTREAM_FAILURE };
 }
@@ -155,7 +179,10 @@ export function queryFailure(error: unknown) {
 export async function runMetricTool(client: DynamicSupabaseClient, workspace: string, tool: MetricTool,
   input: Record<string, unknown>, governedOnly = false): Promise<Record<string, unknown>> {
   const parsed = metricTools[tool].inputSchema.safeParse(input);
-  if (!parsed.success) throw new Error('INVALID_REQUEST');
+  if (!parsed.success) {
+    if (parsed.error.issues.some(issue => issue.path[0] === 'filters')) throw new Error('INVALID_FILTER');
+    throw new Error('INVALID_REQUEST');
+  }
   if (tool === 'metrics_search') {
     const { keywords, page } = metricTools.metrics_search.inputSchema.parse(input);
     const result = await searchMetrics(client, workspace, keywords, page);

@@ -92,6 +92,10 @@ function spec<T extends z.ZodRawShape>(
 ) {
   return { title, description, readOnly, inputSchema: z.strictObject(shape), destructive };
 }
+const paged = {
+  preview_cursor: z.string().max(80).optional().describe('Use the prior next_cursor with the identical preview. Omit when confirming.'),
+};
+const pages = ' For large previews read items (section, value) across all pages. Check counts, resolve field_set by index in field_sets across pages. Repeat with next_cursor as preview_cursor until null. Only the last page may include approval.';
 const review =
   ' Preview first without confirm. Show the exact impact and ask separately. Repeat with confirm=true and the returned approval only after explicit user confirmation.';
 export const modelTools = {
@@ -107,7 +111,7 @@ export const modelTools = {
   ),
   models_get: spec(
     'Read a model',
-    'Omit section for a summary with revision metadata and counts only. names requires a section. Use section="review" on the current head (omit revision_id). Only section="review" returns decisions. Review and metrics accept page (10 items per array). For metrics, names selects exact metric names before paging. For review, use exact dataset aliases or unique physical tables (source side for relationships). Unknown review names fail the request. Follow next_page until null with the same filters and revision. Review arrays, decisions and metric_offers page independently. Match by path and restart if generation_id or editing_revision_id changes. Report metric_limit (tables skipped for size). Historical review is null. Use section="ossie" for complete saved model YAML and its warning. Omit names and page. Defaults to the draft, then publication. Other sections are datasets and relationships. For new review.breakdowns keep the accepted path and send only options.add_dimensions. A subset or [] marks the entire offer reviewed. [] keeps current scope. To defer any sibling, omit the whole decision.',
+    'Omit section for a summary with revision metadata and counts only. names requires a section. Use section="review" on the current head (omit revision_id). Only section="review" returns decisions. For structural changes compare datasets and relationships at editing_revision_id and generation_id. Generate missing proposals in Catalog. Review and metrics accept page (10 items per array). For metrics, names selects exact metric names before paging. For review, use exact dataset aliases or unique physical tables (source side for relationships). Unknown review names fail the request. Follow next_page until null with the same filters and revision. Review arrays, decisions and metric_offers page independently. Match by path and restart if generation_id or editing_revision_id changes. Report metric_limit (tables skipped for size). Historical review is null. Use section="ossie" for complete saved model YAML and its warning. Omit names and page. Defaults to the draft, then publication. Other sections are datasets and relationships. For new review.breakdowns keep the accepted path and send only options.add_dimensions. A subset or [] marks the entire offer reviewed. [] keeps current scope. To defer any sibling, omit the whole decision.',
     true,
     {
       ...target,
@@ -119,9 +123,9 @@ export const modelTools = {
   ),
   models_prepare_draft: spec(
     'Preview draft changes',
-    'Use ossie_yaml alone for Ossie import. Review warnings, affected metrics and removed fields. Otherwise supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields [{name}]. Authored metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Omitted allowed_filters inherits approved breakdowns including future additions. An explicit list limits filters and [] disables them. Preview shows only changed entries and affected dependencies. Read {field_set: i} as field_sets[i] in this preview only. Review removed_paths and metric_scope_losses. Include accepted structural values. For generated metrics use exact metric_offers paths without SQL. Use alternative.path only for an approved all-row population. Set options.confirmed only after the reviewer resolves the questions, exclude for unwanted dimensions, name and description for reviewed wording. Omit unresolved decisions. Never writes.',
+    'Use ossie_yaml alone for a complete Ossie import. For same-path replacements, review each binding and submit reviewed_catalog_ids alone. Only curated columns are checked. Verify SQL dependencies and joins separately. Review warnings, affected metrics and removed fields. Otherwise supply changes with section, name and a patch of changed properties or remove=true. New datasets require source {datasource_id, catalog, schema, table} using the exact discovered identifiers and fields in exact discovered case. Warehouse fields require {name, canonical_type} from the catalog. Authored metrics require dataset and expression {sql}. Fields merge by name, including dimension properties. Remove one with {name, remove:true}. Other arrays replace in full. Null deletes a property. Use dataset_alias.field for allowed dimensions and filters. Filters must be a subset of dimensions. Never grant an extra breakdown to enable filtering. Omitted allowed_filters inherits approved breakdowns including future additions. An explicit list limits filters and [] disables them. Preview shows only changed entries and affected dependencies. Read {field_set: i} as field_sets[i] in this preview only. Review removed_paths and metric_scope_losses. Include accepted structural values. For generated metrics use exact metric_offers paths without SQL. Use alternative.path only for an approved all-row population. Set options.confirmed only after the reviewer resolves the questions, exclude for unwanted dimensions, name and description for reviewed wording. Omit unresolved decisions. Never writes.' + pages,
     true,
-    proposal,
+    { ...proposal, ...paged },
   ),
   models_save_draft: spec(
     'Save a reviewed draft',
@@ -133,9 +137,9 @@ export const modelTools = {
   models_revert_draft: spec(
     'Undo or discard a draft',
     'Inspect decision_changes and definition loss. reopened_dimensions need a new review even if the definition is unchanged. proposal_changed means the decision applies to a different suggestion. Undo only your latest eligible decision batch. Discard removes the shared draft.' +
-      review,
+      pages + review,
     false,
-    { ...target, action: z.enum(['undo', 'discard']), ...confirm },
+    { ...target, action: z.enum(['undo', 'discard']), ...paged, ...confirm },
     true,
   ),
   models_archive: spec(
@@ -153,22 +157,24 @@ export const modelTools = {
   ),
   models_validate: spec(
     'Validate a saved draft',
-    'Preview checks and estimated billable jobs. Inspect ready, review_blocked and each check even when failures is empty. Use mode=poll for status and private previews only. Confirm mode=missing to retry missing or failed checks, or all to recheck.' +
+    'Preview checks and estimated billable jobs. sql_bytes measures SQL text length only, not data scanned or credits. Inspect ready, review_blocked and each check even when failures is empty. Large plans include status_counts and the first page of checks, failures first. Preview approval covers the whole plan from page one. Read more with next_cursor as preview_cursor in the same mode until null. After running, use mode=poll without confirmation. Large plans return private samples only when polling one job_id. Inspect every check sharing a job before cancellation. Confirm mode=missing to retry missing or failed checks, or all to recheck.' +
       review,
     false,
-    { ...target, mode: z.enum(['missing', 'all', 'poll']).default('missing'), ...confirm },
+    { ...target, mode: z.enum(['missing', 'all', 'poll']).default('missing'), ...paged,
+      job_id: z.uuid().optional().describe('Only with mode=poll. Return every check and private result sample for one of your jobs in the current draft plan. Omit preview_cursor.'),
+      ...confirm },
   ),
   models_publish: spec(
     'Publish a checked draft in Supaflow',
     'Publish in Supaflow only. This never creates warehouse views. Review the exact diff, dependencies, warnings and check coverage. Show any sensitive breakdown and filter warnings to the owner before approval. Validation never authorizes publication.' +
-      review,
+      pages + review,
     false,
-    { ...target, ...confirm },
+    { ...target, ...paged, ...confirm },
     true,
   ),
   models_publish_to_warehouse: spec(
     'Check, create or update warehouse views from a live Supaflow model',
-    'Owner only. Review with datasource, model, schema and check_status=true. Show all statuses, new views with metrics and exact descriptions, changes to views behind Supaflow, skipped metrics and warnings. Only after explicit user confirmation from the owner for all listed create and update actions, repeat the target with confirm=true, job_id and approval from that review. Omit check_status. Poll with target and job_id only. Report each result. Never resubmit automatically. Omitting check_status on the initial call requests a creation-only preview.',
+    'Owner only. Review with datasource, model, schema and check_status=true. Show all statuses, new views with metrics and exact descriptions, changes to views behind Supaflow, skipped metrics and warnings. Only after explicit user confirmation from the owner for all listed create and update actions, repeat the target with confirm=true, job_id and approval from that review. Omit check_status. Poll with target and job_id only. A stale report is historical. Compare revision with current_publication_id. Matching definitions do not recheck lookup uniqueness or data. Only the check creator can approve. Report each result. Never resubmit automatically. Omitting check_status on the initial call requests a creation-only preview.',
     false,
     { ...target, schema: z.string().describe('Schema name only, such as SALES, without a database prefix.'), check_status: z.boolean().optional(), job_id: z.uuid().optional(), ...confirm },
     true,
@@ -237,6 +243,7 @@ type Check = {
   status: string;
   bytes: number;
   job_id: string | null;
+  expires_at?: string | null;
   dependencies?: string[];
 };
 type Plan = {
@@ -272,6 +279,10 @@ export function modelError(error: unknown) {
   if (error instanceof UnknownReviewTableError || error instanceof OssieItemError) return error.message;
   const message = error instanceof Error ? error.message : '';
   if (Object.hasOwn(warehouseErrors, message)) return warehouseErrors[message as keyof typeof warehouseErrors];
+  if (message === 'PREVIEW_TOO_LARGE') return 'The preview summary is too large. Review it in Catalog. No approval was issued.';
+  if (message === 'INVALID_BINDING') return 'INVALID_BINDING. Check exact source names and warehouse canonical_type. Review changed bindings in Catalog.';
+  if (message.startsWith('INVALID_DEFINITION. Check allowed dimensions and filters on '))
+    return message.slice(0, 300) + ' Use dataset_alias.field. Filters must be a subset of allowed dimensions. Never widen permissions automatically.';
   if (message.startsWith('INVALID_DEFINITION. ')) return message.slice(0, 400);
   if (message === 'OSSIE_SAVE_FAILED')
     return 'Ossie draft save failed. Check the current draft, then preview and try again.';
@@ -660,9 +671,136 @@ function changedEntries<T>(before: T[], after: T[], key: (row: T) => string) {
   return { before: before.filter(row => !unchanged.has(key(row))), after: changed };
 }
 
+function displayChecks(plan: Plan) {
+  return plan.checks.map(({ bytes, ...check }) => ({ ...check, sql_bytes: bytes }));
+}
+
+function validationPriority(check: Check) {
+  if (check.status === 'blocked') return 1;
+  if (active(check)) return 2;
+  if (check.status === 'missing') return 3;
+  if (passed(check)) return 4;
+  return 0; // Includes failed, cancelled, skipped, timed out, expired and stale.
+}
+
+const pageBudget = 64 * 1024;
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+// Bind the offset to the entire ordered result, including rows outside this page.
+// Reserve room for the cursor and any approval. A single indivisible item
+// can exceed the target, but must be the only item on that page.
+function pageRows<T>(rows: T[], cursor: string | undefined, identity: unknown, envelope: object) {
+  const fingerprint = createHash('sha256').update(JSON.stringify([identity, rows])).digest('hex');
+  const token = (offset: number) => offset + '.' + createHash('sha256').update(fingerprint + ':' + offset).digest('hex');
+  const start = cursor === undefined ? 0 : Number(cursor.split('.')[0]);
+  if (cursor !== undefined && (!Number.isSafeInteger(start) || start < 1 || start >= rows.length || cursor !== token(start)))
+    throw new Error('REVIEW_CHANGED');
+  const capacity = pageBudget - jsonBytes({ ...envelope, next_cursor: token(rows.length) });
+  if (capacity < 0) throw new Error('PREVIEW_TOO_LARGE');
+  let bytes = 0;
+  let end = start;
+  while (end < rows.length) {
+    bytes += jsonBytes(rows[end]) + Number(end !== start);
+    if (bytes > capacity && end > start) break;
+    end++;
+  }
+  return { values: rows.slice(start, end), next_cursor: end < rows.length ? token(end) : null };
+}
+
+function validationPage(
+  plan: Plan, cursor: string | undefined, identity: unknown, summary: Record<string, unknown>,
+) {
+  const status_counts: Record<string, number> = {};
+  let expires_at: string | null = null;
+  for (const check of plan.checks) {
+    status_counts[check.status] = (status_counts[check.status] ?? 0) + 1;
+    if (check.expires_at && (!expires_at || Date.parse(check.expires_at) < Date.parse(expires_at)))
+      expires_at = check.expires_at;
+  }
+  // Never reorder the execution plan. Dependency checks and job grouping use
+  // the original order, including the index of each check in a shared job.
+  const ordered = displayChecks({ ...plan, checks: [...plan.checks].sort((a, b) =>
+    validationPriority(a) - validationPriority(b)) });
+  const header = { ...summary, status_counts, expires_at, previews: [], failures: [] };
+  const { values, next_cursor } = pageRows(ordered, cursor, [identity, plan.approval], { ...header, checks: [] });
+  return { ...header, checks: values, next_cursor };
+}
+
+// Publication and undo start from whole definitions. A draft preview already
+// has the authoritative diff, including renames and inherited permission loss.
+function reviewPreview(
+  full: Record<string, unknown>, cursor: string | undefined, approval: string | undefined,
+  before: Document | null, after: Document | null, prior: Decision[], resolved: Decision[],
+) {
+  const preview = approval ? { ...full, approval } : full;
+  if (jsonBytes(preview) <= pageBudget) {
+    if (cursor !== undefined) throw new Error('REVIEW_CHANGED');
+    return preview;
+  }
+  const empty = { name: '', datasets: [], metrics: [] };
+  const removed: string[][] = [];
+  const losses = metricScopeLosses(before ?? empty, new Map(after?.metrics.map(m => [m.name, m])), removed);
+  const diff = draftChanges(before ?? empty, after ?? empty, prior, resolved, losses,
+    full.decision_changes as object[] | undefined);
+  return pageDiff(full, cursor, approval, before, after, diff, removed);
+}
+
+function draftPreview(
+  full: ReturnType<typeof draftChanges> & { approval: string; removed_paths: string[][]; [key: string]: unknown },
+  cursor?: string,
+) {
+  if (jsonBytes(full) <= pageBudget) {
+    if (cursor !== undefined) throw new Error('REVIEW_CHANGED');
+    return full;
+  }
+  return pageDiff(full, cursor, full.approval, full.before, full.after, full, full.removed_paths);
+}
+
+function pageDiff(
+  full: Record<string, unknown>, cursor: string | undefined, approval: string | undefined,
+  before: object | null, after: object | null, diff: ReturnType<typeof draftChanges>, removed: string[][],
+) {
+  const summary: Record<string, unknown> = {};
+  const counts: Record<string, number> = {};
+  const rows: { section: string; value: unknown }[] = [];
+  function add(section: string, values: unknown[]) {
+    counts[section] = values.length;
+    for (const value of values) rows.push({ section, value });
+  }
+  add('field_sets', diff.field_sets ?? []);
+  for (const [section, value] of Object.entries(full)) {
+    if (['approval', 'shared_draft', 'decisions', 'removed_paths', 'before', 'after', 'field_sets',
+      'decisions_before', 'decisions_after', 'decision_changes', 'dependencies', 'metric_scope_losses'].includes(section)) continue;
+    if (Array.isArray(value)) add(section, value);
+    else if ((section === 'catalog_ids' || section === 'binding_issues') && value) {
+      add(section, Object.entries(value).map(([dataset, detail]) => ({ dataset, detail })));
+    } else if (section === 'review') {
+      for (const [key, entries] of Object.entries(value as object))
+        add(section + '.' + key, Array.isArray(entries) ? entries : [entries]);
+    } else summary[section] = value;
+  }
+  for (const side of ['before', 'after'] as const) {
+    const doc = side === 'before' ? before : after;
+    const collections = ['datasets', 'relationships', 'metrics'] as const;
+    add(side, doc ? [Object.fromEntries(Object.entries(doc).filter(([k]) =>
+      !collections.some(c => c === k)))] : []);
+    for (const key of collections) add(side + '.' + key, diff[side][key]);
+  }
+  add('decisions_before', diff.decisions_before);
+  add('decisions_after', diff.decisions_after);
+  if (diff.decision_changes) add('decision_changes', diff.decision_changes);
+  add('dependencies', diff.dependencies);
+  add('metric_scope_losses', diff.metric_scope_losses);
+  add('removed_paths', removed);
+
+  const header = { ...summary, counts };
+  const { values, next_cursor } = pageRows(rows, cursor, [approval, header], { ...header, items: [], approval });
+  return { ...header, items: values, next_cursor, ...(next_cursor === null && approval && { approval }) };
+}
+
 function draftChanges(
   before: Document, after: Document, prior: Decision[], resolved: Decision[],
-  losses: ReturnType<typeof metricScopeLosses>,
+  losses: ReturnType<typeof metricScopeLosses>, changes?: object[],
 ) {
   const byName = (item: Item) => item.name;
   const datasets = changedEntries(before.datasets, after.datasets, byName);
@@ -687,7 +825,8 @@ function draftChanges(
   const indices = new Map<string, number>();
   function compact(row: object) {
     const result: Record<string, unknown> = { ...row };
-    for (const key of [...permissions, 'reviewed_dimensions', 'excluded', 'joins', 'dimensions', 'filters']) {
+    for (const key of [...permissions, 'reviewed_dimensions', 'excluded', 'joins', 'dimensions', 'filters',
+      'reviewed_dimensions_removed', 'reviewed_dimensions_added', 'reopened_dimensions']) {
       const fields = result[key];
       if (!Array.isArray(fields) || fields.length <= 10) continue;
       const signature = JSON.stringify(fields);
@@ -703,6 +842,7 @@ function draftChanges(
     decisions_after: decisions.after.map(compact),
     metric_scope_losses: losses.map(compact),
     dependencies: dependencies.map(compact),
+    ...(changes && { decision_changes: changes.map(compact) }),
     ...(fieldSets.length && { field_sets: fieldSets }),
   };
 }
@@ -802,6 +942,7 @@ const warehouseErrors = {
 
 type WarehouseRequest = z.infer<typeof modelTools.models_publish_to_warehouse.inputSchema>;
 type WarehouseJob = {
+  created_by: string;
   job_command: 'preview_native_views' | 'publish_native_views' | 'check_native_views' | 'update_native_views';
   job_status: string;
   status_message: string | null;
@@ -817,9 +958,10 @@ type WarehouseJob = {
 // A draft may coexist with the publication and is never part of this approval.
 export async function warehousePublication(
   client: DynamicSupabaseClient, workspace: string, actor: string,
-  input: WarehouseRequest, publication: string | null, waitForJob = true,
+  input: WarehouseRequest, currentPublication: () => Promise<string | null>, waitForJob = true,
 ): Promise<Record<string, unknown>> {
   const { datasource, model, schema, job_id, confirm, approval, check_status } = input;
+  let publication = await currentPublication();
   if (check_status && (confirm || approval)) throw new Error('STATUS_WITH_APPROVAL');
   // Validate here so both MCP transports and the CLI return the same actionable error.
   if (!/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(schema)) throw new Error('INVALID_WAREHOUSE_SCHEMA');
@@ -827,7 +969,7 @@ export async function warehousePublication(
   const target = { datasource, model, schema };
   const load = async (id: string) => {
     const { data, error } = await client.from('jobs')
-      .select('job_command,job_status,status_message,job_parameters,job_response')
+      .select('created_by,job_command,job_status,status_message,job_parameters,job_response')
       .eq('workspace_id', workspace).eq('reference_id', datasource).eq('id', id)
       .eq('job_type', 'datasource_maintenance').in('job_command', ['preview_native_views', 'publish_native_views', 'check_native_views', 'update_native_views'])
       .maybeSingle<WarehouseJob>();
@@ -836,7 +978,12 @@ export async function warehousePublication(
       throw new Error('WAREHOUSE_JOB_UNAVAILABLE');
     return data;
   };
+  // model_authoring_access returns model_digest(to_jsonb(requesting_user_id())).
+  // Match the database's creator-only rule without exposing a user ID.
+  const ownJob = (job: WarehouseJob) => !!job.created_by &&
+    createHash('sha256').update(JSON.stringify(job.created_by)).digest('hex') === actor;
   const code = (id: string, job: WarehouseJob) => {
+    if (!ownJob(job)) return;
     const report = job.job_response;
     const checking = job.job_command === 'check_native_views';
     const digest = checking ? report?.publish_digest : report?.digest;
@@ -882,6 +1029,7 @@ export async function warehousePublication(
   const id = job_id && !confirm ? job_id : await submit();
   const context = { ...target, job_id: id };
   const until = Date.now() + 15000;
+  let waited = false;
   for (;;) {
     let job: WarehouseJob;
     try {
@@ -894,6 +1042,7 @@ export async function warehousePublication(
     const preview = job.job_command === 'preview_native_views';
     const active = ['queued', 'picked', 'running'].includes(status);
     if (active && waitForJob && Date.now() < until) {
+      waited = true;
       await new Promise(resolve => setTimeout(resolve, 1500));
       continue;
     }
@@ -905,9 +1054,27 @@ export async function warehousePublication(
     if (!result.views.length && ['failed', 'cancelled', 'timed_out', 'skipped'].includes(status) && job.status_message?.trim())
       return { ...result, message: job.status_message };
     if ((!preview && !checking) || status !== 'completed') return result;
+    // A publication can change while a submitted job runs. Preserve the ID
+    // for polling if the final read fails, without offering an old approval.
+    if (waited || !job_id) {
+      try {
+        publication = await currentPublication();
+      } catch {
+        return { ...context, status: 'unknown', next: 'Poll this job_id without confirm or approval. Do not resubmit.' };
+      }
+    }
     if (preview && publication !== job.job_parameters.revision) throw new Error('REVIEW_CHANGED');
+    const stale = !publication || job.job_parameters.revision !== publication ||
+      (report?.revision !== undefined && report.revision !== publication);
     const token = code(id, job);
-    return { ...result, target_schema: report?.schema, ...(token && { approval: token }) };
+    const next = stale
+      ? 'Historical report only. The live publication changed or was withdrawn. Check the current model before requesting a new review.'
+      : !ownJob(job) ? 'Only the owner who requested this review can approve it. Request your own review before making changes.' : undefined;
+    return {
+      ...result, target_schema: report?.schema, current_publication_id: publication, stale,
+      ...(checking && { scope: 'View definitions at check time only. Lookup keys may have changed since creation. Data and totals can differ.' }),
+      ...(next && { next }), ...(token && { approval: token }),
+    };
   }
 }
 
@@ -924,6 +1091,12 @@ export async function runModelTool(
   const parsed = modelTools[tool].inputSchema.safeParse(input);
   if (!parsed.success) throw new Error('INVALID_REQUEST');
   const a = parsed.data;
+  const cursor = 'preview_cursor' in a && typeof a.preview_cursor === 'string' ? a.preview_cursor : undefined;
+  if (cursor !== undefined && (('confirm' in a && a.confirm) || ('approval' in a && a.approval)))
+    throw new Error('INVALID_REQUEST');
+  const validation = tool === 'models_validate' ? modelTools.models_validate.inputSchema.parse(a) : undefined;
+  if (validation?.job_id && (validation.mode !== 'poll' || cursor !== undefined || validation.confirm || validation.approval))
+    throw new Error('INVALID_REQUEST');
   const scope = { p_workspace_id: workspace, p_datasource_id: a.datasource ?? null };
   if (!('model' in a))
     return rpc(client, 'editable_models', {
@@ -938,18 +1111,18 @@ export async function runModelTool(
   }
   if ('ossie_yaml' in a && a.ossie_yaml !== undefined) {
     if (a.changes.length || a.decisions.length || a.reviewed_catalog_ids !== undefined) throw new Error('INVALID_REQUEST');
-    return importModel(client, workspace, access.actor, { ...a, ossie_yaml: a.ossie_yaml });
+    const result = await importModel(client, workspace, access.actor, { ...a, ossie_yaml: a.ossie_yaml });
+    return 'approval' in result ? draftPreview(result, cursor) : result;
   }
   const addressed = { ...scope, p_model: a.model };
-  const {
-    models: [header],
-  } = await rpc<{ models: Header[] }>(client, 'editable_models', {
+  const readHeader = async () => (await rpc<{ models: Header[] }>(client, 'editable_models', {
     ...addressed,
     p_archived: tool === 'models_restore',
-  });
+  })).models[0];
   if (tool === 'models_publish_to_warehouse')
     return warehousePublication(client, workspace, access.actor, modelTools.models_publish_to_warehouse.inputSchema.parse(a),
-      header?.publication_id ?? null, options.waitForWarehouseJob);
+      async () => (await readHeader())?.publication_id ?? null, options.waitForWarehouseJob);
+  const header = await readHeader();
   const headId = header?.draft_id ?? header?.publication_id ?? null;
   const expected = { ...addressed, p_expected_revision_id: headId };
   const link =
@@ -1064,7 +1237,8 @@ export async function runModelTool(
     return { ...metadata, binding_issues: issues, ...(editing && { catalog_ids }), ...selected };
   }
   if ('changes' in a) {
-    if (!a.changes.length && !a.decisions.length) throw new Error('INVALID_REQUEST');
+    const bindingOnly = !a.changes.length && !a.decisions.length;
+    if (bindingOnly && !a.reviewed_catalog_ids?.length) throw new Error('INVALID_REQUEST');
     const before = current?.definition ?? {
       format_version: 1,
       name: a.model,
@@ -1091,6 +1265,58 @@ export async function runModelTool(
         throw new Error('INVALID_DEFINITION. ' + error.message);
       throw new Error('INVALID_DEFINITION');
     }
+    const binding_changes = [];
+    if (bindingOnly) {
+      // A new catalog ID can also accompany a lost or changed column outside
+      // the curated fields. Only a same-path replacement can keep the document.
+      const affected = Object.entries(header?.binding_issues ?? {});
+      const remaining = new Set(a.reviewed_catalog_ids);
+      if (!current?.definition || !affected.length || affected.length !== remaining.size ||
+          remaining.size !== a.reviewed_catalog_ids?.length) throw new Error('STALE_BINDING');
+      const { physicalColumn, availableModelColumn } = await import('../ossie/fieldBinding.js');
+      type Column = Parameters<typeof availableModelColumn>[0];
+      const datasets = (after as unknown as Definition).datasets;
+      for (const [dataset, issue] of affected) {
+        const catalog_id = header.catalog_ids?.[dataset];
+        const table = datasets.find(d => d.name === dataset);
+        if (!table || !catalog_id || !remaining.delete(catalog_id)) throw new Error('STALE_BINDING');
+        if (issue !== dataset + ' no longer matches the approved table.') throw new Error('INVALID_BINDING');
+        const { source } = table;
+        const rows = await rpc<{
+          source_catalog_id: string;
+          source_metadata: { fields?: Column[]; deleted?: boolean; skipped?: boolean };
+        }[]>(client, 'get_pipeline_object_fields', {
+          p_pipeline_id: null, p_datasource_id: a.datasource, p_deleted_object_mode: 'EXCLUDE',
+          p_fully_qualified_source_object_name: [source.catalog, source.schema, source.table].join('.'),
+        });
+        if (rows?.length !== 1 || rows[0].source_catalog_id !== catalog_id) throw new Error('STALE_BINDING');
+        const metadata = rows[0].source_metadata;
+        if (metadata?.deleted || metadata?.skipped || !Array.isArray(metadata?.fields)) throw new Error('INVALID_BINDING');
+        const columns = new Map<string, Column | null>();
+        for (const column of metadata.fields) {
+          const key = column.name.toLowerCase();
+          columns.set(key, columns.has(key) ? null : column);
+        }
+        for (const field of table.fields) {
+          const name = physicalColumn(field);
+          const column = name && columns.get(name.toLowerCase());
+          if (!column || column.name !== name || !availableModelColumn(column) ||
+              !field.canonical_type || field.canonical_type !== column.canonical_type ||
+              (field.precision != null && field.precision !== column.precision) ||
+              (field.scale != null && field.scale !== column.scale) ||
+              (!field.exclude_samples && (column.system_field || column.sensitive ||
+                ['sensitive', 'pii', 'is_pii', 'is_sensitive'].some(k => String(column.custom_attributes?.[k]) === 'true'))))
+            throw new Error('INVALID_BINDING');
+        }
+        // A missing catalog history prevents whole-table comparison. Authored
+        // SQL can reference physical columns outside the curated fields.
+        binding_changes.push({
+          dataset, source, issue, catalog_id,
+          checked_columns: table.fields.map(physicalColumn),
+          warning: 'Only curated columns were checked. Verify SQL references and joins against the current catalog before saving. Revalidate before publishing.',
+        });
+      }
+    }
     const payload = {
       ...expected,
       p_definition: proposed,
@@ -1114,19 +1340,25 @@ export async function runModelTool(
         proposed, decisions_before, a.decisions, resolved, generation?.provenance?.generation?.metric_offers,
       );
       const metric_scope_losses = metricScopeLosses(before, metrics, removed_paths);
-      return {
+      const changes = draftChanges(before, after, decisions_before, decisions_after, metric_scope_losses);
+      // Name-only fields are legal on Lake. An approval covers the proposed
+      // diff, not a successful physical binding or a promise the save will pass.
+      const warnings = (changes.after.datasets as unknown as Definition['datasets'])
+        .filter(table => table.fields.some(field => !field.canonical_type))
+        .map(table => table.name + ': Some fields have no canonical_type. Warehouse fields require the exact discovered type. Check the catalog before saving.');
+      return draftPreview({
         removed_paths,
         ...context,
-        ...draftChanges(before, after, decisions_before, decisions_after, metric_scope_losses),
+        ...(bindingOnly && { binding_changes }),
+        ...changes,
+        ...(warnings.length && { warnings }),
         approval,
-      };
+      }, cursor);
     }
     const revision_id = await rpc<string>(client, 'commit_model_draft', payload);
     return { revision_id, link, model: a.model };
   }
   if (!header?.draft_id || current?.status !== 'draft') throw new Error('DRAFT_REQUIRED');
-  const detail = async (id?: string | null) =>
-    id ? ((await read(id))[0]?.definition ?? null) : null;
   if ('action' in a) {
     if (a.action === 'discard' && !header.publication_id && !header.is_default)
       throw new Error('ARCHIVE_REQUIRED');
@@ -1139,7 +1371,7 @@ export async function runModelTool(
       if (prior && !restored?.definition) throw new Error('REVISION_CONFLICT');
       const decisions_before = current.provenance?.decisions ?? [];
       const decisions_after = restored?.provenance?.decisions ?? [];
-      return {
+      return reviewPreview({
         ...context,
         decisions_before,
         decisions_after,
@@ -1149,8 +1381,7 @@ export async function runModelTool(
         action: a.action,
         shared_draft: current.definition,
         after: restored?.definition ?? null,
-        approval,
-      };
+      }, cursor, approval, current.definition, restored?.definition ?? null, decisions_before, decisions_after);
     }
     return {
       revision_id: await rpc(client, 'save_semantic_model_draft', {
@@ -1167,19 +1398,22 @@ export async function runModelTool(
   if (tool === 'models_publish') {
     const warnings = sampleWarnings(current.definition as Definition, plan.sample_exclusions);
     const approval = approve([plan.approval, warnings]);
-    if (!('confirm' in a && a.confirm))
-      return {
+    if (!('confirm' in a && a.confirm)) {
+      const published = header.publication_id ? (await read(header.publication_id))[0] : null;
+      if (header.publication_id && !published?.definition) throw new Error('REVISION_CONFLICT');
+      return reviewPreview({
         ...context,
         warnings,
-        before: await detail(header.publication_id),
+        before: published?.definition ?? null,
         after: current.definition,
         decisions: current.provenance?.decisions,
         review,
-        checks: plan.checks,
+        checks: displayChecks(plan),
         ready: plan.ready,
         review_blocked: plan.review_blocked,
-        ...(plan.ready && { approval }),
-      };
+      }, cursor, plan.ready ? approval : undefined, published?.definition ?? null, current.definition,
+        published?.provenance?.decisions ?? [], current.provenance?.decisions ?? []);
+    }
     if (!plan.ready) throw new Error('CHECKS_REQUIRED');
     const publication_id = await rpc<string>(client, 'publish_semantic_model', {
       ...expected,
@@ -1189,10 +1423,27 @@ export async function runModelTool(
     const published = (await read(publication_id))[0];
     return { publication_id, publication: published.version, link };
   }
-  const { mode, confirm: run } = modelTools.models_validate.inputSchema.parse(a);
+  if (!validation) throw new Error('INVALID_REQUEST');
+  const { mode, confirm: run, job_id: selectedJob } = validation;
   const tasks = batches(plan, mode === 'all');
   const approval = approve([mode, plan.approval]);
   const submitted: string[] = [];
+  // semantic_validation selects evidence only from this actor's jobs for
+  // this model. Never use an input job ID as a general result lookup.
+  const selected = selectedJob ? plan.checks.filter(c => c.job_id === selectedJob) : undefined;
+  if (selected && !selected.length) throw new Error('ACCESS_DENIED');
+  const large = () => jsonBytes(displayChecks(plan)) > pageBudget;
+  // Evidence can shrink when a job is rechecked. Do not silently start
+  // downloading private samples partway through a large run.
+  let explicitSamplesOnly = large();
+  const page = () => validationPage(
+    plan, cursor, [scopeId, run ? 'poll' : mode],
+    {
+      ...context, ready: plan.ready, review_blocked: plan.review_blocked, submitted,
+      estimated_jobs: run ? batches(plan, false).length : tasks.length,
+      ...(!run && mode !== 'poll' && !cursor && { approval }),
+    },
+  );
   try {
     if (run && mode !== 'poll') {
       const until = Date.now() + 45000;
@@ -1230,6 +1481,7 @@ export async function runModelTool(
         submitted.push(job_id);
         do {
           plan = await inspect();
+          explicitSamplesOnly ||= large();
           if (
             !plan.checks.some(
               (c) => c.job_id === job_id && ['queued', 'picked', 'running'].includes(c.status),
@@ -1244,7 +1496,12 @@ export async function runModelTool(
             (c) => c.job_id === job_id && ['failed', 'cancelled', 'skipped'].includes(c.status),
           )
         ) {
-          const result = await queryResults(client, job_id, 10);
+          // A failed check may still have a completed SQL job. For wide
+          // plans only read its status here, never the private artifact.
+          const result = explicitSamplesOnly
+            ? (await client.rpc('query_results', { p_job_id: job_id, p_row_limit: 10 })).data
+            : await queryResults(client, job_id, 10);
+          if (!result) throw new Error('ACCESS_DENIED');
           if (
             result.status !== 'completed' &&
             result.status !== 'timed_out' &&
@@ -1254,10 +1511,13 @@ export async function runModelTool(
         }
       }
     }
+    if (!selected && large()) return page();
+    if (cursor !== undefined) throw new Error('REVIEW_CHANGED');
+    const checks = selected ?? plan.checks;
     const previews = [];
     const failures = [];
     const finished = new Set(
-      plan.checks
+      checks
         .filter(
           (c) =>
             c.job_id &&
@@ -1267,7 +1527,7 @@ export async function runModelTool(
         )
         .map((c) => c.job_id!),
     );
-    if (mode === 'poll' || run)
+    if (selected || (!explicitSamplesOnly && (mode === 'poll' || run)))
       for (const id of Array.from(finished)) {
         const result = await queryResults(client, id, 10);
         if (result.status !== 'completed')
@@ -1277,7 +1537,7 @@ export async function runModelTool(
       }
     return {
       ...context,
-      checks: plan.checks,
+      checks: displayChecks({ ...plan, checks }),
       ready: plan.ready,
       review_blocked: plan.review_blocked,
       submitted,
@@ -1289,16 +1549,19 @@ export async function runModelTool(
     if (!submitted.length) throw error;
     // Admission may have succeeded even when a later status read failed.
     // Retain acknowledged IDs and never present the last snapshot as current.
-    return {
-      ...context,
-      submitted,
-      checks: plan.checks,
+    const interrupted = {
+      ...context, submitted,
       ready: false,
-      review_blocked: plan.review_blocked,
       interrupted: true,
       error: modelError(error),
       next_step:
-        'These job IDs were submitted. Checks are the last known snapshot. Poll this revision before previewing any remaining work for fresh approval.',
+        'These job IDs were submitted. Poll this revision before previewing any remaining work for fresh approval.',
+    };
+    // Return recovery details without paging a stale validation snapshot.
+    if (explicitSamplesOnly) return interrupted;
+    return {
+      ...interrupted, checks: displayChecks(plan), review_blocked: plan.review_blocked,
+      next_step: 'Checks are the last known snapshot. ' + interrupted.next_step,
     };
   }
 }
