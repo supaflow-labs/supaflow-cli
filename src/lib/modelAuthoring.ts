@@ -905,7 +905,7 @@ export async function warehousePublication(
     if (!result.views.length && ['failed', 'cancelled', 'timed_out', 'skipped'].includes(status) && job.status_message?.trim())
       return { ...result, message: job.status_message };
     if ((!preview && !checking) || status !== 'completed') return result;
-    if (publication !== job.job_parameters.revision) throw new Error('REVIEW_CHANGED');
+    if (preview && publication !== job.job_parameters.revision) throw new Error('REVIEW_CHANGED');
     const token = code(id, job);
     return { ...result, target_schema: report?.schema, ...(token && { approval: token }) };
   }
