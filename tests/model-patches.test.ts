@@ -147,7 +147,7 @@ it.each([
   ['DB.SALES', 'Enter only the schema name, such as SALES, without the database.'],
   [
     'SALES',
-    "This model can't check or create warehouse views. Use a live Snowflake or Databricks model. If its source tables were recreated, refresh the Catalog and publish the model again.",
+    "This model can't check, create or update warehouse views. Use a live Snowflake or Databricks model. If its source tables were recreated, refresh the Catalog and publish the model again.",
   ],
 ])('explains warehouse preview errors for %s in the CLI', async (schema, message) => {
   rpc.mockClear();
@@ -201,3 +201,15 @@ it.each([['--confirm'], ['--approval', 'a'.repeat(64)]])(
     expect(rpc.mock.calls.map(([method]) => method)).toEqual(['model_authoring_access', 'editable_models']);
   },
 );
+
+it('requires a reviewed job and approval for --confirm', async () => {
+  rpc.mockClear();
+  rpc.mockResolvedValueOnce({ data: { editor: true, owner: true, actor: 'reviewer' } })
+    .mockResolvedValueOnce({ data: { models: [{ publication_id: 'live' }] } });
+  const program = new Command().exitOverride();
+  registerMetricCommands(program);
+  await expect(program.parseAsync(['models', 'publish-to-warehouse', '--datasource', target.datasource,
+    '--model', target.model, '--schema', 'analytics', '--confirm'], { from: 'user' }))
+    .rejects.toThrow('Confirm with the completed review job_id');
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual(['model_authoring_access', 'editable_models']);
+});
