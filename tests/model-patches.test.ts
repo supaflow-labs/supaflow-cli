@@ -202,14 +202,14 @@ it.each([['--confirm'], ['--approval', 'a'.repeat(64)]])(
   },
 );
 
-it('requires an explicit approval with --update before submitting a job', async () => {
+it('requires a reviewed job and approval for --confirm', async () => {
   rpc.mockClear();
   rpc.mockResolvedValueOnce({ data: { editor: true, owner: true, actor: 'reviewer' } })
     .mockResolvedValueOnce({ data: { models: [{ publication_id: 'live' }] } });
   const program = new Command().exitOverride();
   registerMetricCommands(program);
   await expect(program.parseAsync(['models', 'publish-to-warehouse', '--datasource', target.datasource,
-    '--model', target.model, '--schema', 'analytics', '--update'], { from: 'user' }))
-    .rejects.toThrow('Run check_status first');
+    '--model', target.model, '--schema', 'analytics', '--confirm'], { from: 'user' }))
+    .rejects.toThrow('Confirm with the completed review job_id');
   expect(rpc.mock.calls.map(([method]) => method)).toEqual(['model_authoring_access', 'editable_models']);
 });
