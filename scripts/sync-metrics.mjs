@@ -17,6 +17,7 @@ const operations = app('lib/api/publishedMetrics.ts').replace(/^import type .* f
   .replace('const live: Revision =', 'const live: { is_current: boolean; status: string; model: string; version: number; revision_id: string; revision: string; definition: Definition; bindings_current: boolean | null } =');
 const modelValidation = types + app('components/catalog/modelValidation.ts').replace(/^import type .*$/gm,'');
 const modelAuthoring = app('lib/api/modelAuthoring.ts')
+  .replace("import('../../components/catalog/fieldBinding')", "import('../ossie/fieldBinding.js')")
   .replace("import('../ossie/draft')", "import('../ossie/draft.js')")
   .replace("@/components/catalog/sampleWarnings", "../ossie/sampleWarnings.js")
   .replace("import('../ossie/interchange')", "import('../ossie/interchange.js')")

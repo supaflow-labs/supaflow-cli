@@ -4,7 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { runModelTool } from '../src/lib/modelAuthoring';
 import { runMetricTool } from '../src/lib/publishedMetrics';
-import { buildSupaflowArgv } from '../src/mcp/server';
+import { buildSupaflowArgv, listToolDefinitions } from '../src/mcp/server';
+import hostedDestructive from './fixtures/hosted-destructive-tools.json';
+import semanticHints from './fixtures/semantic-tool-hints.json';
 
 const id = '12345678-1234-4123-8123-123456789012';
 const ready = { job_id:id, mode:'metric_query', status:'completed', attempt_id:'a', datasource:'d',
@@ -18,6 +20,51 @@ function fixture(data: unknown, governance = 'governed') {
   return {rpc, download, poll: (row_limit?:number)=>runMetricTool(client,'w','query_results',{job_id:id,row_limit})};
 }
 describe('metric command parity', () => {
+  it('matches all hosted model and query hints, including Lake-only exploratory SQL', () => {
+    const tools = listToolDefinitions().filter(tool => /^(models?|metrics?|query)_/.test(tool.name));
+    expect(tools.map(tool => tool.name).sort()).toEqual([...semanticHints.reads, ...semanticHints.writes].sort());
+    for (const { name, annotations } of tools) {
+      const read = semanticHints.reads.includes(name);
+      expect(annotations, name).toEqual({
+        readOnlyHint: read,
+        idempotentHint: read,
+        destructiveHint: hostedDestructive.includes(name),
+        openWorldHint: semanticHints.external.includes(name),
+      });
+    }
+  });
+
+  it.each([
+    { op: 'eq', value: [1] },
+    { op: 'in', value: 1 },
+    { op: 'in', value: [1, 1] },
+    { op: 'in', value: [1, '2'] },
+    { op: 'gte', value: 1 },
+    { op: 'lt', value: false },
+  ])('rejects malformed filters in the stdio schema and CLI before submission %j', async filter => {
+    const input = { model: 'sales', metric: 'paid', filters: [{ field: 'orders.id', ...filter }] };
+    expect(() => buildSupaflowArgv('metric_query', input)).toThrow();
+    const rpc = vi.fn();
+    await expect(runMetricTool({ rpc } as unknown as SupabaseClient, 'w', 'metric_query', input))
+      .rejects.toThrow('INVALID_FILTER');
+    expect(rpc).not.toHaveBeenCalled();
+  });
+  it('accepts typed lists and temporal ranges on both paths without coercion', async () => {
+    const input = { model: 'sales', metric: 'paid', filters: [
+      { field: 'x.name', op: 'in', value: ['1', '2'] },
+      { field: 'x.active', op: 'in', value: [false, true] },
+      { field: 'x.number', op: 'in', value: [0, 1] },
+      { field: 'x.day', op: 'gte', value: '2026-12-01' },
+      { field: 'x.day', op: 'lt', value: '2026-12-02T00:00Z' },
+    ] };
+    expect(buildSupaflowArgv('metric_query',input)).toEqual(['metric','query','--stdin','--json']);
+    const rpc = vi.fn().mockResolvedValue({data: id});
+    await runMetricTool({ rpc } as unknown as SupabaseClient, 'w', 'metric_query', input);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith('create_query_job', {
+      p_workspace_id: 'w', p_command: 'metric_query', p_args: input,
+    });
+  });
   it('keeps the workspace and raw SQL out of stdio argv', () => {
     expect(buildSupaflowArgv('query_execute',{datasource:id,sql:'SELECT 1'})).toEqual(['query','execute','--stdin','--json']);
     expect(() => buildSupaflowArgv('metric_query',{model:'m',metric:'x',draft_revision_id:id})).toThrow();
@@ -79,4 +126,37 @@ it('pages review paths and offers without hiding skipped tables or leaking them 
   expect(history.review).toBeNull();
   expect(history).not.toHaveProperty('metric_limit');
   expect(history).not.toHaveProperty('metric_offers');
+});
+
+it.each(['models_publish', 'models_revert_draft'] as const)('keeps %s pages bound to the approved revision', async tool => {
+  const header = { model: 'sales', draft_id: id, is_default: true, state_version: 1 };
+  const definition = { name: 'sales', datasets: [], metrics: Array.from({ length: 180 }, (_, i) => ({
+    name: 'm' + i, description: 'review'.repeat(100), dataset: 'facts', expression: { sql: 'COUNT(*)' },
+  })) };
+  const rpc = vi.fn(async (method: string) => {
+    if (method === 'model_authoring_access') return { data: { actor: 'u', editor: true, owner: true, validate: true } };
+    if (method === 'editable_models') return { data: { models: [header] } };
+    if (method === 'get_semantic_model_revisions') return { data: [{ revision_id: id, status: 'draft', definition }] };
+    if (method === 'semantic_validation') return { data: { ready: true, approval: 'ok', checks: [] } };
+    throw new Error('Unexpected write: ' + method);
+  });
+  const client = { rpc } as unknown as SupabaseClient;
+  const input = { datasource: id, model: 'sales', ...(tool === 'models_revert_draft' && { action: 'discard' }) };
+  const review = (extra = {}) => runModelTool(client, 'w', tool, { ...input, ...extra });
+  let page = await review();
+  expect(page.next_cursor).toBeTruthy();
+  const next = { preview_cursor: page.next_cursor };
+  expect(buildSupaflowArgv(tool, { ...input, ...next })).toContain('--stdin');
+  let metrics = 0;
+  for (let n = 0; n < 10; n++) {
+    metrics += (page.items as {section:string}[]).filter(item => item.section.endsWith('.metrics')).length;
+    if (page.next_cursor === null) break;
+    expect(page).not.toHaveProperty('approval');
+    page = await review({ preview_cursor: page.next_cursor });
+  }
+  expect(metrics).toBe(180);
+  expect(page.approval).toMatch(/^[a-f0-9]{64}$/);
+  header.state_version++;
+  await expect(review(next)).rejects.toThrow('REVIEW_CHANGED');
+  await expect(review({ confirm: true, approval: page.approval })).rejects.toThrow('REVIEW_CHANGED');
 });

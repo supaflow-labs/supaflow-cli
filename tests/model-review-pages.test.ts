@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { Command } from 'commander';
 import { expect, it, vi } from 'vitest';
 import { registerMetricCommands } from '../src/commands/metrics.js';
@@ -8,6 +9,7 @@ const datasource = '12345678-1234-4123-8123-123456789012';
 const counts = { account: 299, case: 65, lead: 175, opportunity: 305 };
 const datasets = Object.keys(counts).map((name) => ({
   name,
+  fields: [{ name: 'id', canonical_type: 'LONG' }],
   source: { datasource_id: datasource, catalog: 'lake', schema: 'sales', table: 'sf_' + name },
 }));
 const offers = Object.entries(counts).flatMap(([dataset, count]) =>
@@ -35,7 +37,15 @@ const decisions = [
     decision: 'declined',
   })),
 ];
-const definition = { name: 'sales', datasets, metrics: offers.map((o) => o.metric) };
+const definition = {
+  name: 'sales', format_version: 1, datasets,
+  metrics: offers.map((o) => ({ ...o.metric, expression: { sql: 'COUNT(*)' } })),
+};
+const running = '22222222-2222-4222-8222-222222222222';
+const checks = definition.metrics.map(({ name, dataset }, i) => ({
+  id: name, label: name, dataset, kind: 'metric', bytes: 100,
+  status: i < 2 ? 'running' : 'missing', job_id: i < 2 ? running : null,
+}));
 const generation = { metric_offers: offers, declarations: { metric_limit: ['oversized'] } };
 const current_review = { accepted: offers.map((o) => o.path) };
 const history = [
@@ -48,14 +58,20 @@ const history = [
   },
 ];
 
-async function rpc(method: string) {
+async function rpc(method: string, args: { p_checks?: string[]; p_job_id?: string }) {
   switch (method) {
     case 'model_authoring_access':
-      return { data: { editor: true, owner: true, actor: 'editor' } };
+      return { data: { editor: true, owner: true, validate: true, actor: 'editor' } };
     case 'editable_models':
       return { data: { models: [{ model: 'sales', draft_id: 'draft', generation_id: 'gen' }] } };
     case 'get_semantic_model_revisions':
       return { data: history };
+    case 'semantic_validation':
+      if (args.p_checks) throw new Error('Unexpected job submission');
+      return { data: { checks, revision_id: 'draft', ready: false, review_blocked: false, approval: 'plan' } };
+    case 'query_results':
+      if (args.p_job_id !== running) throw new Error('Unexpected job lookup');
+      return { data: { job_id: running, status: 'running' } };
     default:
       throw new Error('Unexpected RPC: ' + method);
   }
@@ -66,22 +82,108 @@ vi.mock('../src/lib/middleware.js', () => ({
     handler({ workspaceId: 'workspace', supabase: { rpc } }),
 }));
 
-async function read(page?: number, names?: string[], section = page === undefined ? undefined : 'review') {
+async function stdout(...args: string[]) {
   const program = new Command().exitOverride().option('--json');
   registerMetricCommands(program);
-  const args = ['models', 'get', '--model', 'sales', '--datasource', datasource, '--json'];
-  if (section) args.push('--section', section);
-  if (page !== undefined) args.push('--page', String(page));
-  if (names) args.push('--names', JSON.stringify(names));
   const output = vi.spyOn(console, 'log').mockImplementation(() => {});
   try {
-    await program.parseAsync(args, { from: 'user' });
+    await program.parseAsync(['models', ...args, '--json'], { from: 'user' });
     expect(output).toHaveBeenCalledTimes(1);
-    return JSON.parse(output.mock.calls[0][0]);
+    return output.mock.calls[0][0] as string;
   } finally {
     output.mockRestore();
   }
 }
+
+async function command(action: string, ...options: string[]) {
+  return JSON.parse(await stdout(action, '--model', 'sales', '--datasource', datasource, ...options));
+}
+
+function read(page?: number, names?: string[], section = page === undefined ? undefined : 'review') {
+  const args: string[] = [];
+  if (section) args.push('--section', section);
+  if (page !== undefined) args.push('--page', String(page));
+  if (names) args.push('--names', JSON.stringify(names));
+  return command('get', ...args);
+}
+
+async function reviewPages(action: string, ...args: string[]) {
+  const pages = [await command(action, ...args)];
+  expect(pages[0].next_cursor).toBeTruthy();
+  while (pages.at(-1).next_cursor !== null) {
+    expect(pages.length).toBeLessThan(10);
+    pages.push(await command(action, ...args, '--preview-cursor', pages.at(-1).next_cursor));
+  }
+  return pages;
+}
+
+it('reviews a complete batch of CLI edits before offering approval', async () => {
+  const changes = definition.metrics.slice(0, 200).map(({ name }) => ({
+    section: 'metrics', name, patch: { description: 'Updated '.repeat(40) },
+  }));
+  const pages = await reviewPages('prepare-draft', '--changes', JSON.stringify(changes));
+  const edited: string[] = [];
+  for (const page of pages) {
+    expect(page).toMatchObject({ editing_revision_id: 'draft', generation_id: 'gen', model: 'sales' });
+    if (page.next_cursor !== null) expect(page).not.toHaveProperty('approval');
+    for (const { section, value } of page.items) if (section === 'after.metrics') edited.push(value.name);
+  }
+  expect(edited).toEqual(changes.map(c => c.name));
+  expect(pages.at(-1).approval).toMatch(/^[a-f0-9]{64}$/);
+});
+
+it('keeps oversized edits intact between ordinary CLI pages', async () => {
+  const changes = definition.metrics.slice(0, 2).map(({ name }) => ({
+    section: 'metrics', name, patch: { description: name + 'é'.repeat(33000) },
+  }));
+  const pages = await reviewPages('prepare-draft', '--changes', JSON.stringify(changes));
+  const large = pages.filter(p => Buffer.byteLength(JSON.stringify(p)) > 65536);
+  expect(large).toHaveLength(2);
+  for (const page of large) expect(page.items).toHaveLength(1);
+  expect(large.map(p => p.items[0].value.description)).toEqual(changes.map(c => c.patch.description));
+  for (const page of pages.slice(0, -1)) expect(page).not.toHaveProperty('approval');
+  expect(pages.at(-1).approval).toMatch(/^[a-f0-9]{64}$/);
+});
+
+it('pages the CLI validation estimate and finds every check sharing an active job', async () => {
+  const pages = await reviewPages('validate', '--mode', 'all');
+  expect(pages[0].approval).toMatch(/^[a-f0-9]{64}$/);
+  expect(pages[0].status_counts).toMatchObject({ running: 2, missing: 842 });
+  const ids = pages.flatMap(page => page.checks).map(check => check.id);
+  expect(ids.sort()).toEqual(checks.map(c => c.id).sort());
+  const poll = await command('validate', '--mode', 'poll', '--job-id', running);
+  expect(poll.checks).toEqual(checks.slice(0, 2).map(({ bytes, ...c }) => ({ ...c, sql_bytes: bytes })));
+  expect(poll).not.toHaveProperty('approval');
+});
+
+it('limits the text sent through stdin-based MCP pages and preserves other CLI formatting', async () => {
+  const args = ['--model', 'sales', '--datasource', datasource];
+  const text = await stdout('validate', ...args);
+  const page = JSON.parse(text);
+  expect(text).toBe(JSON.stringify(page, null, 2));
+  const stdin = vi.spyOn(process, 'stdin', 'get').mockImplementation(() =>
+    Readable.from([JSON.stringify({ model: 'sales', datasource })]) as typeof process.stdin);
+  try {
+    const compact = await stdout('validate', '--stdin');
+    expect(Buffer.byteLength(compact)).toBeLessThanOrEqual(64 * 1024);
+    expect(JSON.parse(compact)).toEqual(page);
+    expect(await stdout('get', '--stdin')).toBe(await stdout('get', ...args));
+  } finally {
+    stdin.mockRestore();
+  }
+});
+
+it.each([
+  ['--job-id', running],
+  ['--mode', 'all', '--job-id', running],
+  ['--mode', 'poll', '--job-id', running, '--confirm'],
+  ['--mode', 'poll', '--job-id', running, '--approval', 'a'.repeat(64)],
+  ['--mode', 'poll', '--job-id', running, '--preview-cursor', 'cursor'],
+  ['--preview-cursor', 'cursor', '--confirm'],
+  ['--preview-cursor', 'cursor', '--approval', 'a'.repeat(64)],
+].map(options => ({ options })))('rejects conflicting validation options $options', async ({ options }) => {
+  await expect(command('validate', ...options)).rejects.toThrow('INVALID_REQUEST');
+});
 
 it('defaults to a compact revision summary and requires an explicit section for names', async () => {
   const summary = await read();
