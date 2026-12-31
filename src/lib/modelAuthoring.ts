@@ -5,7 +5,7 @@ import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
-import { reviewedDefinition, reviewSchema } from './modelValidation.js';
+import { addsTables, reviewedDefinition, reviewSchema } from './modelValidation.js';
 import type { Definition } from './modelValidation.js';
 import { sampleWarnings } from '../ossie/sampleWarnings.js';
 import { queryResults } from './query.api.js';
@@ -1247,12 +1247,13 @@ export async function runModelTool(
       relationships: [],
     };
     const { after: proposed, removed_paths } = patchDocument(before, a.changes);
-    const resolves = a.decisions.some(d => d.path.length === 4 && d.path[0] === 'metric') ||
+    const added = addsTables(before as unknown as Definition, proposed as unknown as Definition);
+    const resolves = added || a.decisions.some(d => d.path.length === 4 && d.path[0] === 'metric') ||
       a.changes.some(c => c.section === 'relationships' && c.remove);
-    const resolved = resolves ? await rpc<{ definition: Document; decisions: Decision[] }>(client,
+    const resolved = resolves ? await rpc<{ definition: Document; decisions: Decision[]; preview_digest?: string }>(client,
       'preview_model_decisions', { ...expected, p_generation: generation?.revision_id ?? null,
         p_definition: proposed, p_decisions: a.decisions }) : undefined;
-    if (resolves && !resolved?.definition) throw new Error('REVIEW_CHANGED');
+    if ((resolves && !resolved?.definition) || (added && !resolved?.preview_digest)) throw new Error('REVIEW_CHANGED');
     const after = resolved?.definition ?? proposed;
     try {
       reviewedDefinition(
@@ -1319,7 +1320,10 @@ export async function runModelTool(
     }
     const payload = {
       ...expected,
+      // Reapply the user's edits to current declarations on save. Sending the
+      // seeded preview as the input would make stale joins look caller-supplied.
       p_definition: proposed,
+      ...(resolved?.preview_digest && { p_preview_digest: resolved.preview_digest }),
       p_generation: generation?.revision_id ?? null,
       p_state: header?.state_version ?? null,
       p_decisions: a.decisions,

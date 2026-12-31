@@ -30,6 +30,11 @@ export const validWarehouseName = (name: string) => typeof name === 'string' && 
 export const validLakeTableName = (name: string) => /^[a-zA-Z0-9_]+$/.test(name);
 const tableId = (d: Dataset) => JSON.stringify([d.source?.catalog, d.source?.schema, d.source?.table]);
 
+export function addsTables(before: Definition | undefined, after: Definition) {
+  const existing = new Set(before?.datasets.map(tableId));
+  return after.datasets.some(d => !existing.has(tableId(d)));
+}
+
 const integers = new Set(['SHORT', 'INT', 'LONG']);
 
 export function joinTypeError(source: Dataset, target: Dataset, from: string[], to: string[]) {
