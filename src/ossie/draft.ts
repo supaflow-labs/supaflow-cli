@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';
 import type { Definition } from '../lib/modelValidation.js';
+import { addsTables } from '../lib/modelValidation.js';
 import { prepareOssie, UnsupportedOssieItems } from './interchange.js';
 export { UnsupportedOssieItems } from './interchange.js';
 import { importCatalog, importRpc } from './catalog.js';
@@ -56,15 +57,20 @@ export async function reviewOssieDraft(
   }
   const { tables, eligible, revision, warehouse } = await importCatalog(client, workspace, datasource, file.sources);
   const preview = validateInput(() => file.convert({ datasource, tables, eligible, existing, warehouse }));
+  const expected = { ...address, p_expected_revision_id: head, p_generation: header?.generation_id ?? null,
+    p_definition: preview.draft };
+  const added = addsTables(existing, preview.draft);
+  const resolved = added ? await importRpc(client, 'preview_model_decisions', { ...expected, p_decisions: [] }) : undefined;
+  if (added && (!resolved?.definition || !resolved.preview_digest)) throw new Error('REVIEW_CHANGED');
   const payload = {
-    ...address, p_expected_revision_id: head, p_generation: header?.generation_id ?? null,
-    p_state: header?.state_version ?? null, p_definition: preview.draft, p_sources: file.sources,
+    ...expected, ...(added && { p_preview_digest: resolved.preview_digest }),
+    p_state: header?.state_version ?? null, p_sources: file.sources,
     p_catalog_revision: revision,
   };
   const approval = createHash('sha256')
     .update(JSON.stringify(['ossie-draft', actor, payload, preview.warnings, preview.proposed]))
     .digest('hex');
-  if (!save) return { ...preview, before: existing ?? null, approval };
+  if (!save) return { ...preview, draft: (resolved?.definition ?? preview.draft) as Definition, before: existing ?? null, approval };
   if (save.confirm !== true || save.approval !== approval) throw new Error('REVIEW_CHANGED');
   const revision_id = await importRpc(client, 'commit_ossie_draft', payload);
   if (!revision_id) throw new Error('DRAFT_REQUIRED');
