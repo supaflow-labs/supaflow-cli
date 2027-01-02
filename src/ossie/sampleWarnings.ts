@@ -10,19 +10,22 @@ export function sampleWarnings(doc: Definition, current: string[] = []) {
   const dimensions = new Set<string>();
   const filters = new Set<string>();
   for (const m of doc.metrics) {
-    for (const field of m.allowed_dimensions ?? []) {
+    const breakdowns = m.allowed_dimensions ?? [];
+    const allowedFilters = m.allowed_filters ?? breakdowns;
+    for (const field of new Set([...breakdowns, ...allowedFilters])) {
       const parts = field.split('.');
       const column = parts.pop();
       let root = m.dataset;
       for (const role of parts) root = root && doc.graph?.entities[root]?.roles?.[role]?.target;
       const physical = root+'.'+column;
       if (!excluded.has(physical) && !excluded.has(field)) continue;
-      dimensions.add(root ? physical : field);
-      if (!m.allowed_filters || m.allowed_filters.includes(field)) filters.add(root ? physical : field);
+      if (breakdowns.includes(field)) dimensions.add(root ? physical : field);
+      if (allowedFilters.includes(field)) filters.add(root ? physical : field);
     }
   }
-  if (!dimensions.size) return [];
-  return ['These breakdowns are excluded from AI sampling and may contain sensitive values: ' +
-    Array.from(dimensions).join(', ') + '. ' + (filters.size ? 'Also filterable: ' + Array.from(filters).join(', ') + '. ' : '') +
+  if (!dimensions.size && !filters.size) return [];
+  const fields = new Set([...dimensions, ...filters]);
+  return ['These fields are excluded from AI sampling and may contain sensitive values: ' +
+    Array.from(fields).join(', ') + '. ' + (filters.size ? 'Also filterable: ' + Array.from(filters).join(', ') + '. ' : '') +
     'Viewers can see values returned by the destination connection. Verify its masking rules before publishing.'];
 }

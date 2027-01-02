@@ -120,6 +120,9 @@ function conditionalMeasure(doc: Definition, name: string) {
 }
 
 export function exportOssie(doc: Definition, datasource: string) {
+  stop(Object.entries(doc.graph?.entities ?? {}).flatMap(([entity, table]) =>
+    Object.entries(table.roles ?? {}).filter(([, role]) => role.conversion?.length)
+      .map(([name]) => 'entities.' + entity + '.roles.' + name + '.conversion (unsupported key conversion)')));
   stop(Object.entries(doc.graph?.entities ?? {}).filter(([, entity]) => entity.active != null)
     .map(([name]) => 'entities.' + name + '.active (unsupported population rule)'));
   const unsupported = doc.metrics.filter(m => conditionalMeasure(doc, m.name) || !m.expression?.sql ||
