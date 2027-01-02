@@ -146,8 +146,8 @@ export function modelDocument(view: Definition): Model {
       if (roles.length!==1) throw new Error('Ambiguous relationship for '+m.name+' on '+table);
       return roles[0][0]+'.'+column;
     };
-    const sql=m.expression.sql.replace(/'(?:[^']|'')*'|(?:"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\.(?:"([A-Za-z_]\w*)"|([A-Za-z_]\w*))/g,
-      (token,a,b,c,d)=>token.startsWith("'") ? token : '"'+relative((a??b)+'.'+(c??d))+'"');
+    const sql=m.expression.sql.replace(/'(?:[^']|'')*'|"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+"|(?:"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\.(?:"([A-Za-z_]\w*)"|([A-Za-z_]\w*))/g,
+      (token,a,b,c,d)=>a===undefined && b===undefined ? token : '"'+relative((a??b)+'.'+(c??d))+'"');
     const fields=new Set<string>();
     for (const token of Array.from(sql.matchAll(/'(?:[^']|'')*'|"([^"]+)"|([A-Za-z_]\w*)/g))) {
       const path=token[1] ?? token[2];

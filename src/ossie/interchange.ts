@@ -114,8 +114,13 @@ export function ossiePaths(doc:Definition,metric:Metric) {
   return {allowed_dimensions:metric.allowed_dimensions?.map(qualify),allowed_filters:metric.allowed_filters?.map(qualify)};
 }
 
+function conditionalMeasure(doc: Definition, name: string) {
+  const value = doc.graph?.metrics[name]?.value;
+  return typeof value === 'string' && doc.graph?.measures[value]?.when != null;
+}
+
 export function exportOssie(doc: Definition, datasource: string) {
-  const unsupported = doc.metrics.filter(m => !m.expression?.sql ||
+  const unsupported = doc.metrics.filter(m => conditionalMeasure(doc, m.name) || !m.expression?.sql ||
     [...m.allowed_dimensions ?? [],...m.allowed_filters ?? []].some(path => path.split('.').length > 2));
   stop(unsupported.map(m => 'metrics.'+m.name+' (multi-step path or unsupported calculation)'));
   // No passthrough of unknown persisted fields, including credentials or source IDs.
@@ -392,6 +397,7 @@ function convert(doc: Document, context: Context) {
       'allowed_joins',
     ]) as Partial<Metric>;
     const old = existing?.metrics.find((v) => v.name === m.name);
+    if (existing && conditionalMeasure(existing, m.name)) errors.push(key + ' (unsupported calculation)');
     const dataset =
       settings.dataset ??
       old?.dataset ??
