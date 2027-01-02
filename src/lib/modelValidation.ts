@@ -124,7 +124,7 @@ export function validateDefinition(model: Definition, datasource: string) {
       if (targets.has(link.to)) throw new Error('Check the allowed join ' + name + ' on ' + m.name + '.');
       targets.add(link.to);
     }
-    if (filters.some(f => !dimensions.includes(f)) || dimensions.some(field => {
+    if ([...dimensions, ...filters].some(field => {
       const [name, column, extra] = field.split('.');
       return extra !== undefined || !targets.has(name) || !model.datasets.find(d => d.name === name)?.fields.some(f => f.name === column);
     })) throw new Error('Check allowed dimensions and filters on ' + m.name + '.');

@@ -75,6 +75,9 @@ export async function reviewOssieDraft(
     const rebuilt = modelDocument(preview.draft);
     for (const [name, metric] of Object.entries(rebuilt.metrics)) {
       const old = graph.metrics[name];
+      if (typeof old?.value === 'string' && typeof metric.value === 'string' &&
+          graph.measures[old.value]?.op === 'expression' && rebuilt.measures[metric.value]?.op === 'expression')
+        metric.unit = old.unit;
       if (!old?.date) continue;
       const dates = [old.date, ...old.dates ?? []];
       const scope = rebuilt.scopes[metric.scope];

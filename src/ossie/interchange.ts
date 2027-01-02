@@ -469,7 +469,7 @@ function convert(doc: Document, context: Context) {
           .map((f) => dataset + '.' + f.name) ?? [];
       proposed.push({ metric: m.name, dimensions });
     }
-    if (!old && (metric.allowed_dimensions?.length || metric.allowed_joins?.length)) {
+    if (!old && (metric.allowed_dimensions?.length || metric.allowed_filters?.length || metric.allowed_joins?.length)) {
       // A rename can also change the formula. SQL text cannot establish identity.
       if (removesMetric)
         errors.push(key + '.permissions (review metric removals and new permissions in separate draft edits to avoid losing restrictions on a rename.)');
