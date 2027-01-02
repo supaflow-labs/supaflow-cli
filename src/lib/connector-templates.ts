@@ -687,6 +687,14 @@ class Connector(BaseConnector):
         manifest = request.manifest
         if request.reset_target or request.perform_hard_deletes or request.load_mode not in (None, "APPEND"):
             fail(ErrorType.UNSUPPORTED, "This example supports append only")
+        if manifest is None:
+            ctx = request.metadata_context
+            if (request.zero_rows and request.is_ddl_only and request.load_mode == "APPEND"
+                    and request.target_load_mode in (None, "APPEND")
+                    and request.destination_table_handling in (None, "FAIL")
+                    and ctx and ctx.object_name and ctx.object_name.strip() and ctx.mapped_merged_fields):
+                return LoadResult(success_count=0, inserted_count=0, error_count=0)
+            fail(ErrorType.VALIDATION, "Missing stage manifest or mapped empty target")
         if len(manifest.output_files) != 1:
             fail(ErrorType.VALIDATION, "Unexpected stage manifest")
         name, = manifest.output_files
@@ -759,10 +767,11 @@ class DestinationHarness(ConnectorHarness):
         ))
 `,
       'tests/test_connector.py': `import json
+from dataclasses import replace
 
 import pytest
 from supaflow_python_sdk.errors import ConnectorException
-from supaflow_python_sdk.models import ExistingTarget, MetadataField
+from supaflow_python_sdk.models import ExistingTarget, LoadRequest, MetadataContext, MetadataField
 from ${moduleName}.connector import Connector
 from destination_harness import DestinationHarness
 
@@ -799,6 +808,27 @@ def test_append_and_evolution(destination, tmp_path):
     ]
     with pytest.raises(ConnectorException, match="additive"):
         destination.map_target("orders", fields[1:], previous)
+
+
+def test_empty_append_without_stage(destination, tmp_path):
+    fields = [MetadataField("id", "STRING", original_data_type="text")]
+    target = destination.map_target("orders", fields)
+    staged = destination.stage_rows(target, fields, [["keep"]], load_mode="APPEND")
+    destination.load_stage(staged, load_mode="APPEND")
+    before = {path: path.read_bytes() for path in tmp_path.glob("*.jsonl")}
+    assert before
+    ctx = MetadataContext(object_name=target.object_name, mapped_merged_fields=fields,
+                          destination_applied=True, last_applied_fields=fields)
+    request = LoadRequest("load", {}, "empty", None, str(tmp_path), load_mode="APPEND",
+                          zero_rows=True, is_ddl_only=True, metadata_context=ctx)
+    result = destination.connector.load(request)
+    assert (result.success_count, result.inserted_count, result.error_count) == (0, 0, 0)
+    for invalid in (replace(request, zero_rows=False), replace(request, is_ddl_only=False),
+                    replace(request, metadata_context=None), replace(request, load_mode="MERGE"),
+                    replace(request, reset_target=True), replace(request, perform_hard_deletes=True)):
+        with pytest.raises(ConnectorException):
+            destination.connector.load(invalid)
+    assert {path: path.read_bytes() for path in tmp_path.glob("*.jsonl")} == before
 
 
 def test_reject_unsupported_load(destination):
