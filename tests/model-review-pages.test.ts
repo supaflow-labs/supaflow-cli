@@ -7,18 +7,13 @@ import { registerMetricCommands } from '../src/commands/metrics.js';
 // four table sizes as the Salesforce width trial. Use a synthetic RPC session.
 const datasource = '12345678-1234-4123-8123-123456789012';
 const counts = { account: 299, case: 65, lead: 175, opportunity: 305 };
-const datasets = Object.keys(counts).map((name) => ({
-  name,
-  fields: [{ name: 'id', canonical_type: 'LONG' }],
-  source: { datasource_id: datasource, catalog: 'lake', schema: 'sales', table: 'sf_' + name },
-}));
+const tables=Object.keys(counts);
 const offers = Object.entries(counts).flatMap(([dataset, count]) =>
   Array.from({ length: count }, (_, i) => {
     const key = ['metric', 'sales', 'sf_' + dataset];
     return {
       path: [...key, String(i)],
-      metric: { dataset, name: dataset + '_' + i },
-      alternative: { path: [...key, 'all_' + i] },
+      name:dataset+'_'+i, metric:{scope:dataset,value:dataset,date:null,unit:'count'},
     };
   }),
 );
@@ -26,9 +21,9 @@ const offers = Object.entries(counts).flatMap(([dataset, count]) =>
 const decisions = [
   ...offers
     .map((o, i) => ({
-      path: i % 2 ? o.alternative.path : o.path,
+      path:o.path,
       decision: 'accepted',
-      name: o.metric.name,
+      name: o.name,
     }))
     .reverse(),
   // The final page contains only decisions. It must still be reachable.
@@ -38,15 +33,18 @@ const decisions = [
   })),
 ];
 const definition = {
-  name: 'sales', format_version: 1, datasets,
-  metrics: offers.map((o) => ({ ...o.metric, expression: { sql: 'COUNT(*)' } })),
+  name:'sales', format_version:2,binding:{datasource_id:datasource,catalog:'lake',schema:'sales'},source:{timezone:'UTC',currency:'home'},
+  entities:Object.fromEntries(tables.map(t=>[t,{table:'sf_'+t,key:['id'],fields:{id:{column:'id',type:'id'}}}])),
+  scopes:Object.fromEntries(tables.map(entity=>[entity,{entity,breakdowns:[],filters:[]}])),
+  measures:Object.fromEntries(tables.map(entity=>[entity,{entity,op:'count'}])),
+  metrics:Object.fromEntries(offers.map(o=>[o.name,o.metric])),
 };
 const running = '22222222-2222-4222-8222-222222222222';
-const checks = definition.metrics.map(({ name, dataset }, i) => ({
-  id: name, label: name, dataset, kind: 'metric', bytes: 100,
+const checks = offers.map(({name,metric:{scope:dataset}},i) => ({
+  id: name, label:name, group:[dataset,[]], kind: 'metric', bytes: 100,
   status: i < 2 ? 'running' : 'missing', job_id: i < 2 ? running : null,
 }));
-const generation = { metric_offers: offers, declarations: { metric_limit: ['oversized'] } };
+const generation = { metric_offers: offers, declarations: { skipped: ['oversized'] } };
 const current_review = { accepted: offers.map((o) => o.path) };
 const history = [
   { revision_id: 'draft', status: 'draft', definition, provenance: { decisions } },
@@ -118,7 +116,7 @@ async function reviewPages(action: string, ...args: string[]) {
 }
 
 it('reviews a complete batch of CLI edits before offering approval', async () => {
-  const changes = definition.metrics.slice(0, 200).map(({ name }) => ({
+  const changes = offers.slice(0, 200).map(({ name }) => ({
     section: 'metrics', name, patch: { description: 'Updated '.repeat(40) },
   }));
   const pages = await reviewPages('prepare-draft', '--changes', JSON.stringify(changes));
@@ -133,7 +131,7 @@ it('reviews a complete batch of CLI edits before offering approval', async () =>
 });
 
 it('keeps oversized edits intact between ordinary CLI pages', async () => {
-  const changes = definition.metrics.slice(0, 2).map(({ name }) => ({
+  const changes = offers.slice(0, 2).map(({ name }) => ({
     section: 'metrics', name, patch: { description: name + 'é'.repeat(33000) },
   }));
   const pages = await reviewPages('prepare-draft', '--changes', JSON.stringify(changes));
@@ -189,7 +187,7 @@ it('defaults to a compact revision summary and requires an explicit section for 
   const summary = await read();
   expect(summary).toMatchObject({
     revision_id: 'draft', generation_id: 'gen', datasets_total: 4, relationships_total: 0,
-    metrics_total: 844, metric_limit_total: 1,
+    metrics_total: 844, skipped_total: 1,
   });
   for (const key of ['definition', 'review', 'decisions', 'metrics', 'metric_offers', 'catalog_ids'])
     expect(summary).not.toHaveProperty(key);
@@ -205,7 +203,7 @@ it('returns all 844 offers and saved decisions exactly once across CLI pages', a
     const start = (page - 1) * 10;
     expect(result.page).toBe(page);
     expect(result.next_page).toBe(page === 86 ? null : page + 1);
-    expect(result.metric_limit).toEqual(['oversized']);
+    expect(result.skipped).toEqual(['oversized']);
     expect(result.metric_offers_total).toBe(844);
     expect(result.decisions_total).toBe(851);
     expect(result.decisions).toHaveLength(Math.min(10, decisions.length - start));
@@ -217,7 +215,7 @@ it('returns all 844 offers and saved decisions exactly once across CLI pages', a
 
 it.each(['case', 'sf_case'])('filters by %s before paginating even the last page', async (name) => {
   const result = await read(7, [name]);
-  const expected = offers.filter((o) => o.metric.dataset === 'case').slice(60);
+  const expected = offers.filter((o) => o.metric.scope === 'case').slice(60);
   expect(result.metric_offers_total).toBe(65);
   expect(result.decisions_total).toBe(65);
   expect(result.metric_offers).toEqual(expected);
@@ -228,7 +226,7 @@ it.each(['case', 'sf_case'])('filters by %s before paginating even the last page
 
 it('reports all unmatched review names even alongside a valid alias', async () => {
   expect(await read(1, ['oversized'])).toMatchObject({
-    metric_limit: ['oversized'], metric_offers_total: 0, decisions_total: 0, next_page: null,
+    skipped: ['oversized'], metric_offers_total: 0, decisions_total: 0, next_page: null,
   });
   await expect(read(1, ['missing'])).rejects.toThrow(/UNKNOWN_REVIEW_TABLE.*missing/);
   await expect(read(1, ['case', 'CASE', 'cas'])).rejects.toThrow(/UNKNOWN_REVIEW_TABLE.*CASE.*cas/);
@@ -236,19 +234,20 @@ it('reports all unmatched review names even alongside a valid alias', async () =
 });
 
 it('filters metrics before paging and omits decision history from ordinary reads', async () => {
-  const metrics = definition.metrics;
+  const metrics = offers;
+  const byName=(items:typeof offers)=>Object.fromEntries(items.map(o=>[o.name,o.metric]));
   const single = await read(1, [metrics[843].name], 'metrics');
-  expect(single).toMatchObject({ metrics: [metrics[843]], metrics_total: 1, page: 1, next_page: null });
+  expect(single).toMatchObject({ metrics: byName([metrics[843]]), metrics_total: 1, page: 1, next_page: null });
   expect(single).not.toHaveProperty('decisions');
   expect(Buffer.byteLength(JSON.stringify(single))).toBeLessThan(2048);
   const names = metrics.slice(-11).map(m => m.name);
   expect(await read(1, names, 'metrics')).toMatchObject({
-    metrics: metrics.slice(-11, -1), metrics_total: 11, next_page: 2,
+    metrics: byName(metrics.slice(-11, -1)), metrics_total: 11, next_page: 2,
   });
   expect(await read(2, names, 'metrics')).toMatchObject({
-    metrics: metrics.slice(-1), metrics_total: 11, next_page: null,
+    metrics: byName(metrics.slice(-1)), metrics_total: 11, next_page: null,
   });
   expect(await read(85, undefined, 'metrics')).toMatchObject({
-    metrics: metrics.slice(-4), metrics_total: 844, next_page: null,
+    metrics: byName(metrics.slice(-4)), metrics_total: 844, next_page: null,
   });
 });

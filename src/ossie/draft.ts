@@ -1,9 +1,10 @@
 // Generated from supaflow-app by sync-metrics.mjs.
+import { editorView, modelDocument } from '../lib/format2.js';
 import { createHash } from 'node:crypto';
 import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';
 import type { Definition } from '../lib/modelValidation.js';
 import { addsTables } from '../lib/modelValidation.js';
-import { prepareOssie, UnsupportedOssieItems } from './interchange.js';
+import { ossiePaths, prepareOssie, UnsupportedOssieItems } from './interchange.js';
 export { UnsupportedOssieItems } from './interchange.js';
 import { importCatalog, importRpc } from './catalog.js';
 
@@ -53,12 +54,45 @@ export async function reviewOssieDraft(
     const current = data?.[0];
     if (!current?.is_current || !current.bindings_current || current.revision_id !== head ||
         current.model !== model || !current.definition) throw new Error('REVIEW_CHANGED');
-    existing = current.definition;
+    existing = editorView(current.definition);
+    for (const metric of existing.metrics) {
+      Object.assign(metric,ossiePaths(existing,metric));
+    }
   }
   const { tables, eligible, revision, warehouse } = await importCatalog(client, workspace, datasource, file.sources);
   const preview = validateInput(() => file.convert({ datasource, tables, eligible, existing, warehouse }));
+  if (existing?.graph) {
+    // Preserve the destination, account, source settings and binding metadata for retained tables.
+    const graph=existing.graph;
+    const entities=Object.fromEntries(preview.draft.datasets.flatMap(d=>{
+      const prior=existing.datasets.find(t=>t.name===d.name);
+      return prior && prior.source.catalog===d.source.catalog && prior.source.schema===d.source.schema &&
+        prior.source.table===d.source.table ? [[d.name,graph.entities[d.name]]] : [];
+    }));
+    preview.draft.graph={...graph,entities,metrics:{},scopes:{},measures:{}};
+    // Ossie has no default/alternate date slots. Preserve retained dates only
+    // when the file still grants the corresponding dimensions and filters.
+    const rebuilt = modelDocument(preview.draft);
+    for (const [name, metric] of Object.entries(rebuilt.metrics)) {
+      const old = graph.metrics[name];
+      if (typeof old?.value === 'string' && typeof metric.value === 'string' &&
+          graph.measures[old.value]?.op === 'expression' && rebuilt.measures[metric.value]?.op === 'expression')
+        metric.unit = old.unit;
+      if (!old?.date) continue;
+      const dates = [old.date, ...old.dates ?? []];
+      const scope = rebuilt.scopes[metric.scope];
+      if (!dates.every(date => scope.breakdowns.includes(date) && scope.filters.includes(date)))
+        throw new UnsupportedOssieItems(['metrics.' + name + ' (date access changed)']);
+      metric.date = old.date;
+      if (old.dates) metric.dates = old.dates;
+      const prior = graph.scopes[old.scope];
+      scope.breakdowns = scope.breakdowns.filter(f => !dates.includes(f) || prior.breakdowns.includes(f));
+      scope.filters = scope.filters.filter(f => !dates.includes(f) || prior.filters.includes(f));
+    }
+    preview.draft.graph = rebuilt;
+  }
   const expected = { ...address, p_expected_revision_id: head, p_generation: header?.generation_id ?? null,
-    p_definition: preview.draft };
+    p_definition: modelDocument(preview.draft) };
   const added = addsTables(existing, preview.draft);
   const resolved = added ? await importRpc(client, 'preview_model_decisions', { ...expected, p_decisions: [] }) : undefined;
   if (added && (!resolved?.definition || !resolved.preview_digest)) throw new Error('REVIEW_CHANGED');
@@ -70,7 +104,7 @@ export async function reviewOssieDraft(
   const approval = createHash('sha256')
     .update(JSON.stringify(['ossie-draft', actor, payload, preview.warnings, preview.proposed]))
     .digest('hex');
-  if (!save) return { ...preview, draft: (resolved?.definition ?? preview.draft) as Definition, before: existing ?? null, approval };
+  if (!save) return { ...preview, draft: resolved?.definition ? { ...preview.draft,graph:editorView(resolved.definition).graph } : preview.draft, before: existing ?? null, approval };
   if (save.confirm !== true || save.approval !== approval) throw new Error('REVIEW_CHANGED');
   const revision_id = await importRpc(client, 'commit_ossie_draft', payload);
   if (!revision_id) throw new Error('DRAFT_REQUIRED');

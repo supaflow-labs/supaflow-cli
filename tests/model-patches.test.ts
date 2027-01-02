@@ -45,13 +45,13 @@ it.each(['models_prepare_draft', 'models_save_draft'] as const)(
     const valid = {
       ...args,
       changes: [
-        { section: 'metrics', name: 'count', patch: { description: null, allowed_filters: [] } },
+        { section: 'metrics', name: 'count', patch: { description: null, extra_filters: [] } },
         {
-          section: 'datasets',
+          section: 'entities',
           name: 'orders',
-          patch: { fields: [{ name: 'id', dimension: { is_time: null } }] },
+          patch: { fields: { id:{column:'ID',type:'id'} } },
         },
-        { section: 'relationships', name: 'buyer', remove: true },
+        { section: 'scopes', name: 'buyer', remove: true },
       ],
     };
     expect(modelTools[tool].inputSchema.parse(valid)).toMatchObject(valid);
@@ -90,7 +90,7 @@ it('keeps the imported ANSI column binding during unrelated edits', () => {
   };
   const fields = [{ name: 'order_id', expression }];
   const original = {
-    format_version: 1,
+    format_version: 2,
     name: target.model,
     datasets: [{ name: 'orders', source, fields }],
     metrics: [],
@@ -113,8 +113,8 @@ it('exports YAML on stdout, with the portability warning kept separate from the 
   registerMetricCommands(program);
   const source = { catalog: 'lake', schema: 'sales', table: 'orders', datasource_id: target.datasource };
   const definition = {
-    format_version: 1, name: target.model, metrics: [],
-    datasets: [{ name: 'orders', source, fields: [{ name: 'order_id', expression: { sql: 'id' } }] }],
+    format_version: 2, name: target.model, binding:source, source:{timezone:'UTC',currency:'home'},
+    scopes:{},measures:{},metrics:{},entities:{orders:{table:'orders',key:['order_id'],fields:{order_id:{column:'id',type:'id'}}}},
   };
   rpc.mockResolvedValueOnce({ data: { editor: true, owner: false } })
     .mockResolvedValueOnce({ data: { models: [{ model: target.model, publication_id: 'live' }] } })

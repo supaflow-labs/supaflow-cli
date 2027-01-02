@@ -36,10 +36,11 @@ describe('metric command parity', () => {
 
   it.each([
     { op: 'eq', value: [1] },
+    { op: 'eq', value: 9007199254740992 },
     { op: 'in', value: 1 },
     { op: 'in', value: [1, 1] },
     { op: 'in', value: [1, '2'] },
-    { op: 'gte', value: 1 },
+    { op: 'gte', value: 'not-a-date' },
     { op: 'lt', value: false },
   ])('rejects malformed filters in the stdio schema and CLI before submission %j', async filter => {
     const input = { model: 'sales', metric: 'paid', filters: [{ field: 'orders.id', ...filter }] };
@@ -50,7 +51,11 @@ describe('metric command parity', () => {
     expect(rpc).not.toHaveBeenCalled();
   });
   it('accepts typed lists and temporal ranges on both paths without coercion', async () => {
-    const input = { model: 'sales', metric: 'paid', filters: [
+    const input = { model: 'sales', metric: 'paid', date: 'closed', period: ['2026-01-01','2026-02-01'], filters: [
+      { field: 'company', op: 'eq', value: '9007199254740993' },
+      { field: 'amount', op: 'gt', value: 50000.5 },
+      { field: 'amount', op: 'lte', value: 90000 },
+      { field: 'stage', op: 'ne', value: 'trial' },
       { field: 'x.name', op: 'in', value: ['1', '2'] },
       { field: 'x.active', op: 'in', value: [false, true] },
       { field: 'x.number', op: 'in', value: [0, 1] },
@@ -95,13 +100,16 @@ it.runIf(existsSync('../supaflow-app/src/lib/api/publishedMetrics.ts'))('keeps t
 
 it('pages review paths and offers without hiding skipped tables or leaking them into history', async () => {
   const model = 'sales';
+  const definition={name:model,format_version:2,binding:{datasource_id:id,catalog:'lake',schema:'sales'},
+    source:{timezone:'UTC',currency:'home'},entities:{orders:{table:'orders',fields:{id:{column:'id',type:'id'}},key:['id']}},
+    scopes:{orders:{entity:'orders',breakdowns:[],filters:[]}},measures:{count:{entity:'orders',op:'count'}},metrics:{}};
   const offers = Array.from({ length: 23 }, (_, i) => ({
-    path: ['metric', 'sales', 'orders', String(i)], metric: { name: 'count_' + i },
+    path: ['metric', 'sales', 'orders', String(i)], name:'count_'+i,metric:{scope:'orders',value:'count',unit:'count',date:null},
   }));
   const generated = {
-    status: 'generated', revision_id: 'gen', definition: {},
+    status: 'generated', revision_id: 'gen', definition,
     provenance: {
-      generation: { metric_offers: offers, declarations: { metric_limit: ['aaa_large'] } },
+      generation: { metric_offers: offers, declarations: { skipped: ['aaa_large'] } },
       current_review: { suggest: offers.map(o => o.path) },
     },
   };
@@ -110,8 +118,8 @@ it('pages review paths and offers without hiding skipped tables or leaking them 
     if (method === 'model_authoring_access') return { data: { editor: true, owner: true, actor: 'editor' } };
     if (method === 'editable_models') return { data: { models: [{ model, draft_id: 'head', generation_id: 'gen' }] } };
     if (method === 'get_semantic_model_revisions') return { data: args.p_revision_id
-      ? [{ revision_id: old, definition: {} }]
-      : [{ revision_id: 'head', definition: {} }, generated] };
+      ? [{ revision_id: old, definition }]
+      : [{ revision_id: 'head', definition }, generated] };
     throw new Error(method);
   });
   const client = { rpc } as unknown as SupabaseClient;
@@ -121,18 +129,19 @@ it('pages review paths and offers without hiding skipped tables or leaking them 
   expect(pages.map(p => p.next_page)).toEqual([2, 3, null]);
   expect(pages.flatMap(p => p.metric_offers)).toEqual(offers);
   expect(pages.flatMap(p => (p.review as {suggest: string[][]}).suggest)).toEqual(offers.map(o => o.path));
-  for (const page of pages) expect(page).toMatchObject({ metric_limit: ['aaa_large'], metric_offers_total: 23 });
+  for (const page of pages) expect(page).toMatchObject({ skipped: ['aaa_large'], metric_offers_total: 23 });
   const history = await read({ revision_id: old });
   expect(history.review).toBeNull();
-  expect(history).not.toHaveProperty('metric_limit');
+  expect(history).not.toHaveProperty('skipped');
   expect(history).not.toHaveProperty('metric_offers');
 });
 
 it.each(['models_publish', 'models_revert_draft'] as const)('keeps %s pages bound to the approved revision', async tool => {
   const header = { model: 'sales', draft_id: id, is_default: true, state_version: 1 };
-  const definition = { name: 'sales', datasets: [], metrics: Array.from({ length: 180 }, (_, i) => ({
-    name: 'm' + i, description: 'review'.repeat(100), dataset: 'facts', expression: { sql: 'COUNT(*)' },
-  })) };
+  const definition={name:'sales',format_version:2,binding:{datasource_id:id,catalog:'lake',schema:'sales'},
+    source:{timezone:'UTC',currency:'home'},entities:{facts:{table:'facts',fields:{id:{column:'id',type:'id'}},key:['id']}},
+    scopes:{facts:{entity:'facts',breakdowns:[],filters:[]}},measures:{count:{entity:'facts',op:'count'}},
+    metrics:Object.fromEntries(Array.from({length:180},(_,i)=>['m'+i,{scope:'facts',value:'count',unit:'count',date:null,description:'review'.repeat(100)}]))};
   const rpc = vi.fn(async (method: string) => {
     if (method === 'model_authoring_access') return { data: { actor: 'u', editor: true, owner: true, validate: true } };
     if (method === 'editable_models') return { data: { models: [header] } };
@@ -159,4 +168,16 @@ it.each(['models_publish', 'models_revert_draft'] as const)('keeps %s pages boun
   header.state_version++;
   await expect(review(next)).rejects.toThrow('REVIEW_CHANGED');
   await expect(review({ confirm: true, approval: page.approval })).rejects.toThrow('REVIEW_CHANGED');
+});
+
+it.each(['','closed','owner.name','owner.users.team.name','filtered'])('stdio and CLI reuse won_bookings for %s', async variant=>{
+  const group=variant==='filtered'?'owner.name':variant;
+  const input={model:'sales',revision:'published',metric:'won_bookings',
+    dimensions:group==='closed'?[{field:'closed',grain:'month'}]:group?[group]:[],
+    ...(variant==='filtered'?{filters:[{field:'pipeline',op:'eq',value:'Direct'}],date:'closed',period:['2026-03-01','2026-04-01']}:{})};
+  expect(buildSupaflowArgv('metric_query',input)).toEqual(['metric','query','--stdin','--json']);
+  const rpc=vi.fn().mockResolvedValue({data:id});
+  await runMetricTool({rpc} as unknown as SupabaseClient,'w','metric_query',input);
+  expect(rpc).toHaveBeenCalledTimes(1);
+  expect(rpc).toHaveBeenCalledWith('create_query_job',{p_workspace_id:'w',p_command:'metric_query',p_args:input});
 });

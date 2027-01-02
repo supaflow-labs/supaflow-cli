@@ -34,3 +34,11 @@ export function physicalColumns(dataset: Dataset, names: string[]) {
 export function fieldForColumn(dataset: Dataset, column: string) {
   return dataset.fields.find(f => physicalColumn(f) === column);
 }
+
+// Review paths for columns are physical. Role and key declarations use field names.
+export function declaredColumns(dataset: Dataset | undefined, keys: string[]) {
+  return keys.map(key => {
+    const field = dataset?.fields.find(f => f.name === key);
+    return field ? physicalColumn(field) ?? key : key;
+  });
+}
