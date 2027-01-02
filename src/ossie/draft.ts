@@ -70,6 +70,23 @@ export async function reviewOssieDraft(
         prior.source.table===d.source.table ? [[d.name,graph.entities[d.name]]] : [];
     }));
     preview.draft.graph={...graph,entities,metrics:{},scopes:{},measures:{}};
+    // Ossie has no default/alternate date slots. Preserve retained dates only
+    // when the file still grants the corresponding dimensions and filters.
+    const rebuilt = modelDocument(preview.draft);
+    for (const [name, metric] of Object.entries(rebuilt.metrics)) {
+      const old = graph.metrics[name];
+      if (!old?.date) continue;
+      const dates = [old.date, ...old.dates ?? []];
+      const scope = rebuilt.scopes[metric.scope];
+      if (!dates.every(date => scope.breakdowns.includes(date) && scope.filters.includes(date)))
+        throw new UnsupportedOssieItems(['metrics.' + name + ' (date access changed)']);
+      metric.date = old.date;
+      if (old.dates) metric.dates = old.dates;
+      const prior = graph.scopes[old.scope];
+      scope.breakdowns = scope.breakdowns.filter(f => !dates.includes(f) || prior.breakdowns.includes(f));
+      scope.filters = scope.filters.filter(f => !dates.includes(f) || prior.filters.includes(f));
+    }
+    preview.draft.graph = rebuilt;
   }
   const expected = { ...address, p_expected_revision_id: head, p_generation: header?.generation_id ?? null,
     p_definition: modelDocument(preview.draft) };

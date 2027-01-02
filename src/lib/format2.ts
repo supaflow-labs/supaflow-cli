@@ -87,6 +87,15 @@ export function editorView(value: unknown): Definition {
     metrics:Object.entries(doc.metrics).map(([name,m]) => metricView(doc,name,m))};
 }
 
+// Keep in sync with the physical types accepted by the Format 2 SQL binder.
+export function compatibleColumn(logical: Column['type'] | undefined, physical?: string | null) {
+  if (!logical || !physical) return false;
+  if (logical === 'id') return ['STRING','LONG','INT','SHORT','BIGDECIMAL','DOUBLE'].includes(physical);
+  if (logical === 'decimal') return ['SHORT','INT','LONG','FLOAT','DOUBLE','BIGDECIMAL'].includes(physical);
+  if (logical === 'timestamp') return physical === 'INSTANT' || physical === 'LOCALDATETIME';
+  return canonical[logical] === physical;
+}
+
 function columnType(f: Field): Column['type'] {
   switch (f.canonical_type) {
     case 'BOOLEAN': return 'boolean';

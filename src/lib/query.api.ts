@@ -97,7 +97,8 @@ export async function queryResults(client: DynamicSupabaseClient, id: string, li
     const { job_id, attempt_id, datasource, mode, governance, columns, truncated, snapshot,
       model, revision, metric, dimensions, filters, date, period, order_by, limit: requested } = file;
     file = { job_id, attempt_id, datasource, mode, governance, columns, truncated, snapshot,
-      row_count: file.row_count, ...(mode === 'metric_query' && { model, revision, metric, dimensions, filters, date, period, order_by, limit: requested }) };
+      row_count: file.row_count, ...(mode === 'metric_query' && { model, revision, metric, dimensions, filters, date, period, order_by,
+        limit: requested, missing_counts: file.missing_counts }) };
   }
   return { status: 'completed', result: { ...file, rows, row_count: rows.length, has_more: rows.length < file.row_count,
     completed_at: data.completed_at, expires_at: expiry } };

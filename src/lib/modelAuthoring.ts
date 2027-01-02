@@ -1,6 +1,6 @@
 // Generated from supaflow-app. Run node scripts/sync-metrics.mjs to refresh.
 import type { SupabaseClient as DynamicSupabaseClient } from '@supabase/supabase-js';
-import { editorView, modelDocument, type Model } from './format2.js';
+import { compatibleColumn, editorView, modelDocument, type Model } from './format2.js';
 // Shared server and CLI contract. An approval is a comparison with a fresh
 // preview. Authorization and optimistic concurrency remain database checks.
 import { createHash } from 'node:crypto';
@@ -1164,10 +1164,10 @@ export async function runModelTool(
           const column = name && columns.get(name.toLowerCase());
           if (column) reviewedColumns.push([dataset,name,column.canonical_type,column.precision,column.scale]);
           if (!column || column.name !== name || !availableModelColumn(column) ||
-              !field.canonical_type || field.canonical_type !== column.canonical_type ||
+              !compatibleColumn(graph?.entities[dataset]?.fields[field.name]?.type, column.canonical_type) ||
               (field.precision != null && field.precision !== column.precision) ||
               (field.scale != null && field.scale !== column.scale) ||
-              (!field.exclude_samples && (column.system_field || column.sensitive ||
+              (!field.exclude_samples && (column.sensitive ||
                 ['sensitive', 'pii', 'is_pii', 'is_sensitive'].some(k => String(column.custom_attributes?.[k]) === 'true'))))
             throw new Error('INVALID_BINDING');
         }
