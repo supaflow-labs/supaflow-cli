@@ -10,11 +10,12 @@ export type Dataset = {
   fields: Field[];
 };
 export type Definition = {
+  graph?: import("./format2.js").Model;
   name: string;
   description?: string;
   format_version: number;
   datasets: Dataset[];
-  metrics: { name: string; description?: string; dataset?: string; allowed_joins?: string[]; allowed_filters?: string[]; allowed_dimensions?: string[]; expression?: ModelExpression }[];
+  metrics: { name: string; dates?: string[]; missing?: string[]; description?: string; dataset?: string; allowed_joins?: string[]; allowed_filters?: string[]; allowed_dimensions?: string[]; expression?: ModelExpression }[];
   relationships?: { name?: string; from: string; to: string; from_columns: string[]; to_columns: string[]; cardinality: string }[];
 };
 
@@ -109,6 +110,10 @@ export function validateDefinition(model: Definition, datasource: string) {
   if (issue) throw new Error(issue);
   for (const m of model.metrics) {
     const base = model.datasets.find(d => d.name === m.dataset);
+    if (model.graph && Object.hasOwn(model.graph.metrics,m.name)) {
+      if (!base) throw new Error('Check the scope for '+m.name);
+      continue;
+    }
     const { allowed_joins: joins = [], allowed_dimensions: dimensions = [], allowed_filters: filters = [] } = m;
     if (!base || typeof m.expression?.sql !== 'string' || !m.expression.sql.trim() || !names(joins) || !names(dimensions) || !names(filters))
       throw new Error('Check the base table, SQL and allowed fields for ' + m.name + '.');
@@ -128,7 +133,7 @@ export function validateDefinition(model: Definition, datasource: string) {
 
 export function reviewedDefinition(doc: Definition, original: Definition, datasource: string,
   mode?: 'ossie-preview'): Definition {
-  if (doc?.name !== original.name || doc.format_version !== 1) throw new Error('Keep the model name and format version unchanged.');
+  if (doc?.name !== original.name || doc.format_version !== 2) throw new Error('Keep the model name and format version unchanged.');
   const allowed = (obj: object, keys: string[], previous?: object) => {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('Expected a mapping.');
     for (const name of Object.keys(obj)) {
@@ -150,7 +155,7 @@ export function reviewedDefinition(doc: Definition, original: Definition, dataso
       allowed(dialects[0], ['dialect', 'expression']);
     }
   };
-  allowed(doc, ['name', 'format_version', 'datasets', 'relationships', 'metrics', 'description'], original);
+  allowed(doc, ['graph', 'name', 'format_version', 'datasets', 'relationships', 'metrics', 'description'], original);
   validateDefinition(doc, datasource);
   const model: Definition = doc;
   const existing = new Map(original.datasets.map(d => [tableId(d), d]));
@@ -162,9 +167,9 @@ export function reviewedDefinition(doc: Definition, original: Definition, dataso
     for (const f of d.fields) {
       const prev = fields.get(f.name);
       allowed(f, ['name', 'description', 'canonical_type', 'precision', 'scale', 'dimension', 'exclude_samples',
-        ...(mode === 'ossie-preview' ? ['expression'] : [])], prev);
+        'expression'], prev);
       if (f.expression !== undefined) validateExpression(f.expression);
-      if (mode !== 'ossie-preview' && binding(prev?.expression) !== binding(f.expression))
+      if (prev && mode !== 'ossie-preview' && binding(prev?.expression) !== binding(f.expression))
         throw new Error('Keep the field binding unchanged on ' + f.name + '.');
       if (prev?.exclude_samples && !f.exclude_samples) throw new Error('Keep sample exclusion on ' + f.name + '.');
       if (f.exclude_samples !== undefined && typeof f.exclude_samples !== 'boolean') throw new Error('Sample exclusion must be true or false.');
@@ -177,9 +182,9 @@ export function reviewedDefinition(doc: Definition, original: Definition, dataso
   for (const r of model.relationships ?? []) allowed(r, ['name', 'from', 'to', 'from_columns', 'to_columns', 'cardinality'], original.relationships?.find(v => v.name === r.name));
   for (const m of model.metrics) {
     const before = original.metrics.find(v => v.name === m.name);
-    allowed(m, ['name', 'dataset', 'description', 'expression', 'allowed_joins', 'allowed_dimensions', 'allowed_filters'], before);
-    if (mode !== 'ossie-preview') allowed(m.expression!, ['sql'], before?.expression);
-    if (mode === 'ossie-preview' || m.expression?.nonportable_dialects !== undefined) validateExpression(m.expression!);
+    allowed(m, ['dates','missing','name', 'dataset', 'description', 'expression', 'allowed_joins', 'allowed_dimensions', 'allowed_filters'], before);
+    if (m.expression && mode !== 'ossie-preview') allowed(m.expression!, ['sql'], before?.expression);
+    if (m.expression && (mode === 'ossie-preview' || m.expression.nonportable_dialects !== undefined)) validateExpression(m.expression!);
   }
   return model;
 }

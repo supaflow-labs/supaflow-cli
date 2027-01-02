@@ -11,15 +11,17 @@ export type Dataset = {
   fields: Field[];
 };
 export type Definition = {
+  graph?: import("./format2.js").Model;
   name: string;
   description?: string;
   format_version: number;
   datasets: Dataset[];
-  metrics: { name: string; description?: string; dataset?: string; allowed_joins?: string[]; allowed_filters?: string[]; allowed_dimensions?: string[]; expression?: ModelExpression }[];
+  metrics: { name: string; dates?: string[]; missing?: string[]; description?: string; dataset?: string; allowed_joins?: string[]; allowed_filters?: string[]; allowed_dimensions?: string[]; expression?: ModelExpression }[];
   relationships?: { name?: string; from: string; to: string; from_columns: string[]; to_columns: string[]; cardinality: string }[];
 };
 // Shared by Analytics, hosted MCP and the CLI mirror. Keep projections explicit:
 // the revision can include editor provenance, expressions and unrelated metrics.
+import { editorView, fieldAt } from './format2.js';
 import { z } from 'zod';
 
 
@@ -32,7 +34,10 @@ const dimension = z.union([name, z.strictObject({ field: name, grain })]);
 // Match validate_query_arguments before submitting a billable job. Only the
 // worker knows the field's physical type and whether timestamps need an offset.
 const text = z.string().min(1).refine(v => Array.from(v).length <= 128).meta({ maxLength: 128 });
-const distinct = (item: z.ZodString | z.ZodInt | z.ZodBoolean) =>
+// JSON numbers outside the safe range can lose precision before the worker
+// sees them. IDs travel as strings, including IDs backed by numeric columns.
+const numeric = z.number().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER);
+const distinct = (item: z.ZodString | z.ZodNumber | z.ZodBoolean) =>
   z.array(item).min(1).max(100).refine(values => new Set(values).size === values.length,
     'Use distinct values in an in filter.').meta({ uniqueItems: true });
 const day = z.iso.date();
@@ -40,26 +45,27 @@ const bound = z.string()
   .regex(/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?$/)
   .refine(v => !v.startsWith('0000') && day.safeParse(v.slice(0, 10)).success, 'Use a valid ISO date or timestamp.');
 const filter = z.discriminatedUnion('op', [
-  z.strictObject({ field: name, op: z.literal('eq'), value: z.union([text, z.int(), z.boolean()]) }),
-  z.strictObject({ field: name, op: z.literal('in'), value: z.union([distinct(text), distinct(z.int()), distinct(z.boolean())]) }),
-  z.strictObject({ field: name, op: z.enum(['gte', 'lt']), value: bound }),
+  z.strictObject({ field: name, op: z.enum(['eq','ne']), value: z.union([text, numeric, z.boolean()]) }),
+  z.strictObject({ field: name, op: z.literal('in'), value: z.union([distinct(text), distinct(numeric), distinct(z.boolean())]) }),
+  z.strictObject({ field: name, op: z.enum(['gt','gte','lt','lte']), value: z.union([numeric, bound]) }),
 ]);
 const filters = z.array(filter).refine(items => {
   const seen = new Map<string, string>();
   for (const { field, op } of items) {
     const prior = seen.get(field);
     if (!prior) seen.set(field, op);
-    else if ((prior === 'gte' && op === 'lt') || (prior === 'lt' && op === 'gte')) seen.set(field, 'range');
+    else if ((['gt','gte'].includes(prior) && ['lt','lte'].includes(op)) ||
+      (['lt','lte'].includes(prior) && ['gt','gte'].includes(op))) seen.set(field, 'range');
     else return false;
   }
   return true;
-}, 'Only complementary gte and lt bounds can share a field.')
-  .describe('Use metrics_describe operators. Per field use eq with one value, in with 1–100 distinct values of one type, or one gte and/or one lt ISO date or timestamp bound.');
+}, 'Only a lower and an upper bound can share a field.')
+  .describe('Use metrics_describe operators. IDs are strings. Use eq or ne, in with 1–100 distinct values, or paired numeric or temporal bounds. For timestamps use date-only values only with gte or lt.');
 const selection = { model: name, metric: name };
 export const metricTools = {
   metrics_search: {
     title: 'Find published metrics', readOnly: true,
-    description: 'Search visible published names and descriptions for free. Try words from the reviewed name or description in any order. Ask when several definitions fit. Then omit keywords and browse every page before ruling out a match. Describe candidates before spending credits.',
+    description: 'Reuse an existing metric for breakdowns. For bookings by owner, find won_bookings and describe the owner field before querying. Never create a metric for a grouping. Search visible published names and descriptions for free. Try words from the reviewed name or description in any order. Ask when several definitions fit. Then omit keywords and browse every page before ruling out a match. Describe candidates before spending credits.',
     inputSchema: z.strictObject({ keywords: z.string().max(512).optional(), page: z.int().positive().optional() }),
   },
   metrics_describe: {
@@ -69,8 +75,10 @@ export const metricTools = {
   },
   metric_query: {
     title: 'Run a published metric', readOnly: false,
-    description: 'Run a billable Supaflow metric query on its published destination. Pin the described revision. Use allowed fields and explicit UTC ranges (gte inclusive, lt exclusive). Poll query_results. On stale revision describe again and ask before rerunning. Never retry as SQL.',
+    description: 'Run a billable Supaflow metric query on its published destination. Pin the described revision. Use allowed fields and explicit source-timezone ranges (gte inclusive, lt exclusive). Poll query_results. On stale revision describe again and ask before rerunning. Never retry as SQL.',
     inputSchema: z.strictObject({ ...selection, revision: name.optional(), dimensions: z.array(dimension).optional(),
+      date: name.optional(), period: z.tuple([bound, bound]).optional()
+        .describe('Inclusive start and exclusive end on the selected metric date in the source timezone.'),
       filters: filters.optional(), limit: rows.optional(),
       order_by: z.array(z.strictObject({ field: name, direction: z.enum(['asc', 'desc']) })).optional() }),
   },
@@ -114,7 +122,7 @@ export async function readPublication(client: DynamicSupabaseClient, workspace: 
   const live: { is_current: boolean; status: string; model: string; version: number; revision_id: string; revision: string; definition: Definition; bindings_current: boolean | null } = data?.[0];
   if (!live?.is_current || live.status !== 'published' || live.model !== model || live.version !== pub.publication ||
       live.revision_id !== pub.publication_id || !live.revision || live.definition?.name !== model) throw new Error('STALE_REVISION');
-  return { doc: live.definition, revision: live.revision, current: live.bindings_current };
+  return { doc: editorView(live.definition), revision: live.revision, current: live.bindings_current };
 }
 
 export function selectMetric(live: Awaited<ReturnType<typeof readPublication>>, pub: Publication, metric: string) {
@@ -129,17 +137,17 @@ function describeFields(doc: Definition, pub: Publication, revision: string, cur
   const m = doc.metrics[0];
   const base = doc.datasets.find(d => d.name === m.dataset);
   const dimensions = m.allowed_dimensions ?? [];
-  const filters = m.allowed_filters ?? dimensions;
+  const graph = doc.graph!;
+  const metric = graph.metrics[m.name];
+  const filters = Array.from(new Set([...graph.scopes[metric.scope].filters, ...metric.extra_filters ?? []]));
   const fields = Array.from(new Set([...dimensions, ...filters])).map(field => {
-    const [table, column] = field.split('.');
-    const f = doc.datasets.find(d => d.name === table)?.fields.find(c => c.name === column);
-    const type = f?.canonical_type ?? (f?.dimension?.is_time ? 'LOCALDATE' : 'UNKNOWN');
-    const date = ['LOCALDATE', 'LOCALDATETIME', 'INSTANT'].includes(type);
-    const operators = date ? ['eq','in','gte','lt'] :
-      ['BOOLEAN','SHORT','INT','LONG','STRING','UNKNOWN'].includes(type) ||
-      (type === 'BIGDECIMAL' && f?.scale === 0) ? ['eq','in'] : [];
-    return { field, type, description: f?.description, operators: filters.includes(field) ? operators : [],
-      utc_grains: date && dimensions.includes(field) ? grain.options : [], date };
+    const f = fieldAt(graph, m.dataset!, field);
+    if (!f) throw new Error('INVALID_BINDING');
+    const type = f.type;
+    const date = type === 'date' || type === 'timestamp';
+    const operators = date || type === 'decimal' ? ['eq','ne','in','gt','gte','lt','lte'] : ['eq','ne','in'];
+    return { field, type, description: f.description, operators: filters.includes(field) ? operators : [],
+      grains: m.dates?.includes(field) ? grain.options : [], date };
   });
   return { model: pub.model, display_name: pub.display_name, publication: pub.publication, revision,
     metric: m.name, description: m.description ?? null, population: [base?.description, m.description]
@@ -148,7 +156,7 @@ function describeFields(doc: Definition, pub: Publication, revision: string, cur
     allowed_dimensions: dimensions, allowed_filters: filters, allowed_joins: m.allowed_joins ?? [],
     joins: (doc.relationships ?? []).filter(r => r.name && m.allowed_joins?.includes(r.name))
       .map(({name, from, to, cardinality, from_columns, to_columns}) => ({name, from, to, cardinality, from_columns, to_columns})),
-    fields, has_date_field: fields.some(f => f.date), timezone: 'UTC',
+    fields, has_date_field: fields.some(f => f.date), timezone: graph.source.timezone, default_date:metric.date, dates:m.dates, unit:metric.unit, missing_counts:m.missing,
     warnings: current === false ? ['Model bindings changed. The server checks the datasets used by this metric.'] : [] };
 }
 

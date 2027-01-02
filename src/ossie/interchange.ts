@@ -98,11 +98,30 @@ function stop(errors: string[]) {
   if (errors.length) throw new UnsupportedOssieItems(errors);
 }
 
+// OSSIE paths identify a target dataset. Only an unambiguous direct role can be represented.
+export function ossiePaths(doc:Definition,metric:Metric) {
+  const entity=metric.dataset!;
+  const roles=doc.graph?.entities[entity]?.roles ?? {};
+  const qualify=(path:string)=>{
+    if (!path.includes('.')) return entity+'.'+path;
+    const [name,field,...rest]=path.split('.');
+    if (name===entity && !rest.length) return path;
+    const role=roles[name];
+    if (!role || rest.length || Object.values(roles).filter(r=>r.target===role.target).length!==1)
+      throw new UnsupportedOssieItems(['metrics.'+metric.name+' (ambiguous or multi-step role)']);
+    return role.target+'.'+field;
+  };
+  return {allowed_dimensions:metric.allowed_dimensions?.map(qualify),allowed_filters:metric.allowed_filters?.map(qualify)};
+}
+
 export function exportOssie(doc: Definition, datasource: string) {
+  const unsupported = doc.metrics.filter(m => !m.expression?.sql ||
+    [...m.allowed_dimensions ?? [],...m.allowed_filters ?? []].some(path => path.split('.').length > 2));
+  stop(unsupported.map(m => 'metrics.'+m.name+' (multi-step path or unsupported calculation)'));
   // No passthrough of unknown persisted fields, including credentials or source IDs.
   reviewedDefinition(
     doc,
-    { name: doc.name, format_version: 1, datasets: [], metrics: [] },
+    { name: doc.name, format_version: 2, datasets: [], metrics: [] },
     datasource,
     'ossie-preview',
   );
@@ -118,6 +137,8 @@ export function exportOssie(doc: Definition, datasource: string) {
           errors.push(d.name + '.' + field.name + '.' + key);
       }
       if (!physicalColumn(field)) errors.push(d.name + '.' + field.name + '.expression');
+      // The graph only stores logical types. Do not assert a physical JDBC type on reimport.
+      if (doc.graph) canonical_type=undefined;
       const metadata = { canonical_type, precision, scale, exclude_samples };
       return {
         ...field,
@@ -128,10 +149,10 @@ export function exportOssie(doc: Definition, datasource: string) {
     }),
   }));
   const metrics = doc.metrics.map(
-    ({ dataset, allowed_dimensions, allowed_filters, allowed_joins, ...m }) => ({
-      ...m,
+    (m) => ({
+      name:m.name, description:m.description,
       expression: exportedExpression(m.expression!),
-      ...extension({ dataset, allowed_dimensions, allowed_filters, allowed_joins }),
+      ...extension({ dataset:m.dataset, ...(doc.graph ? ossiePaths(doc,m) : {allowed_dimensions:m.allowed_dimensions, allowed_filters:m.allowed_filters}), allowed_joins:m.allowed_joins }),
     }),
   );
   stop(errors);
@@ -300,8 +321,8 @@ function convert(doc: Document, context: Context) {
       if (Object.hasOwn(settings, 'exclude_samples') && typeof settings.exclude_samples !== 'boolean')
         errors.push(key + '.exclude_samples');
       // Warehouse bindings require the physical type even when portable YAML omits datatype.
-      const type = settings.canonical_type ?? original?.canonical_type ??
-        (f.datatype || context.warehouse ? physical?.canonical_type : undefined);
+      const type = settings.canonical_type ?? (existing?.graph ? physical?.canonical_type : original?.canonical_type) ??
+        physical?.canonical_type;
       if (
         (context.warehouse && physical && !physical.canonical_type) ||
         (type !== undefined &&
@@ -453,7 +474,7 @@ function convert(doc: Document, context: Context) {
   stop(errors);
   const definition: Definition = JSON.parse(
     JSON.stringify({
-      format_version: 1,
+      format_version: 2,
       name: doc.name,
       description: doc.description,
       datasets,
@@ -461,7 +482,7 @@ function convert(doc: Document, context: Context) {
       metrics,
     }),
   );
-  const baseline = existing ?? { format_version: 1, name: doc.name, datasets: [], metrics: [] };
+  const baseline = existing ?? { format_version: 2, name: doc.name, datasets: [], metrics: [] };
   const draft = reviewedDefinition(definition, baseline, datasource, 'ossie-preview');
   return { draft, warnings: [...warnings, ...sampleWarnings(draft)], proposed };
 }

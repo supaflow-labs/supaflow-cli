@@ -30,6 +30,9 @@ export type QueryResult = {
   metric?: string;
   dimensions?: unknown[];
   filters?: unknown[];
+  date?: string | null;
+  period?: string[] | null;
+  missing_counts?: Record<string,Record<string,number>>;
 };
 
 export async function submitQuery(client: DynamicSupabaseClient, workspace: string, command: QueryCommand, args: object, structured = false) {
@@ -92,9 +95,9 @@ export async function queryResults(client: DynamicSupabaseClient, id: string, li
   const rows = file.rows.slice(0, limit);
   if (scope) {
     const { job_id, attempt_id, datasource, mode, governance, columns, truncated, snapshot,
-      model, revision, metric, dimensions, filters, order_by, limit: requested } = file;
+      model, revision, metric, dimensions, filters, date, period, order_by, limit: requested } = file;
     file = { job_id, attempt_id, datasource, mode, governance, columns, truncated, snapshot,
-      row_count: file.row_count, ...(mode === 'metric_query' && { model, revision, metric, dimensions, filters, order_by, limit: requested }) };
+      row_count: file.row_count, ...(mode === 'metric_query' && { model, revision, metric, dimensions, filters, date, period, order_by, limit: requested }) };
   }
   return { status: 'completed', result: { ...file, rows, row_count: rows.length, has_more: rows.length < file.row_count,
     completed_at: data.completed_at, expires_at: expiry } };

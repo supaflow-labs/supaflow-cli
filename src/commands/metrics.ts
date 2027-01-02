@@ -33,7 +33,7 @@ export function registerMetricCommands(program: Command) {
       const flag = '--' + field.replaceAll('_', '-') + (['archived', 'confirm', 'check_status'].includes(field) ? '' : ' <value>');
       command.option(
         flag,
-        ['dimensions', 'order_by', 'filters', 'changes', 'decisions', 'names', 'reviewed_catalog_ids'].includes(
+        ['dimensions', 'period', 'order_by', 'filters', 'changes', 'decisions', 'names', 'reviewed_catalog_ids'].includes(
           field,
         )
           ? 'JSON array'
@@ -68,6 +68,7 @@ export function registerMetricCommands(program: Command) {
               }
               input[field] = [
                 'dimensions',
+                'period',
                 'order_by',
                 'filters',
                 'changes',

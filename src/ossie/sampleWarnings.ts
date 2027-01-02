@@ -10,9 +10,15 @@ export function sampleWarnings(doc: Definition, current: string[] = []) {
   const dimensions = new Set<string>();
   const filters = new Set<string>();
   for (const m of doc.metrics) {
-    for (const field of m.allowed_dimensions ?? []) if (excluded.has(field)) {
-      dimensions.add(field);
-      if (!m.allowed_filters || m.allowed_filters.includes(field)) filters.add(field);
+    for (const field of m.allowed_dimensions ?? []) {
+      const parts = field.split('.');
+      const column = parts.pop();
+      let root = m.dataset;
+      for (const role of parts) root = root && doc.graph?.entities[root]?.roles?.[role]?.target;
+      const physical = root+'.'+column;
+      if (!excluded.has(physical) && !excluded.has(field)) continue;
+      dimensions.add(root ? physical : field);
+      if (!m.allowed_filters || m.allowed_filters.includes(field)) filters.add(root ? physical : field);
     }
   }
   if (!dimensions.size) return [];
