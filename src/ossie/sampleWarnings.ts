@@ -12,7 +12,7 @@ export function sampleWarnings(doc: Definition, current: string[] = []) {
   for (const m of doc.metrics) {
     const breakdowns = m.allowed_dimensions ?? [];
     const allowedFilters = m.allowed_filters ?? breakdowns;
-    for (const field of new Set([...breakdowns, ...allowedFilters])) {
+    for (const field of Array.from(new Set([...breakdowns, ...allowedFilters]))) {
       const parts = field.split('.');
       const column = parts.pop();
       let root = m.dataset;
@@ -24,7 +24,7 @@ export function sampleWarnings(doc: Definition, current: string[] = []) {
     }
   }
   if (!dimensions.size && !filters.size) return [];
-  const fields = new Set([...dimensions, ...filters]);
+  const fields = new Set(Array.from(dimensions).concat(Array.from(filters)));
   return ['These fields are excluded from AI sampling and may contain sensitive values: ' +
     Array.from(fields).join(', ') + '. ' + (filters.size ? 'Also filterable: ' + Array.from(filters).join(', ') + '. ' : '') +
     'Viewers can see values returned by the destination connection. Verify its masking rules before publishing.'];
